@@ -1,0 +1,56 @@
+{
+  "manifest_version": "0.3",
+  "name": "indesign-mcp",
+  "display_name": "InDesign MCP",
+  "version": "0.1.0",
+  "description": "Create editable Adobe InDesign documents from AI-assisted design requests on Windows.",
+  "long_description": "A community-built local MCP server for Adobe InDesign on Windows. It creates editable INDD layouts and can export PDFs. The server communicates with InDesign through local Windows COM automation; it does not provide a remote service.",
+  "author": {
+    "name": "TechnoDiance23"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TechnoDiance23/indesign-mcp"
+  },
+  "homepage": "https://github.com/TechnoDiance23/indesign-mcp",
+  "documentation": "https://github.com/TechnoDiance23/indesign-mcp/blob/main/docs/client-setup.md",
+  "support": "https://github.com/TechnoDiance23/indesign-mcp/issues",
+  "license": "MIT",
+  "keywords": [
+    "adobe",
+    "indesign",
+    "desktop-publishing",
+    "design",
+    "mcp"
+  ],
+  "compatibility": {
+    "platforms": [
+      "win32"
+    ],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "src/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/src/index.js"
+      ],
+      "env": {
+        "INDESIGN_LAUNCH_IF_NEEDED": "${user_config.launch_indesign_if_needed}"
+      }
+    }
+  },
+  "user_config": {
+    "launch_indesign_if_needed": {
+      "type": "boolean",
+      "title": "Start InDesign when needed",
+      "description": "If enabled, the MCP server may start InDesign through Windows COM when no active COM connection is found.",
+      "default": true,
+      "required": false
+    }
+  }
+}

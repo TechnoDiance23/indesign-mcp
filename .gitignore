@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+*.indd
+*.idml
+*.idlk
+*.pdf
+*.mcpb
+*.bak
+*.tmp
+*-config-backup*

@@ -1,0 +1,10 @@
+# Keep the install bundle focused on the server and its runtime dependencies.
+.github/
+docs/
+demo-output/
+dist/
+CONTRIBUTING.md
+Kurulum.cmd
+README*.md
+SECURITY.md
+*.mcpb
