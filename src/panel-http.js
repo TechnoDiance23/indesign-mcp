@@ -10,6 +10,7 @@ export const PANEL_HTTP_HOST = "127.0.0.1";
 export const PANEL_HTTP_PORT = 4318;
 export const PANEL_HTTP_ORIGIN = `http://${PANEL_HTTP_HOST}:${PANEL_HTTP_PORT}`;
 const MAX_BODY_BYTES = 2048;
+const MAX_UXP_RESULT_BYTES = 512 * 1024;
 const PANEL_WEB_ROOT = fileURLToPath(new URL("../uxp-panel/web/", import.meta.url));
 const STATIC_FILES = new Map([
   ["/ui", { file: "ui.html", contentType: "text/html; charset=utf-8" }],
@@ -48,12 +49,12 @@ function sendJson(request, response, statusCode, body, expectedOrigin) {
   response.end(JSON.stringify(body));
 }
 
-async function readJsonBody(request) {
+async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       const error = new Error("Request body is too large.");
       error.statusCode = 413;
       throw error;
@@ -90,6 +91,7 @@ export function createPanelHttpServer({
   trustedScriptDirectory,
   getStatus,
   runScript,
+  uxpBridgeQueue,
   expectedHost = () => `127.0.0.1:${PANEL_HTTP_PORT}`,
   expectedOrigin = PANEL_HTTP_ORIGIN,
 }) {
@@ -178,12 +180,85 @@ export function createPanelHttpServer({
       return;
     }
 
-    if (!requestUrl.pathname.startsWith("/api/v1/")) {
+    const isUxpBridgePath = requestUrl.pathname.startsWith("/api/uxp/bridge/commands/");
+    if (!requestUrl.pathname.startsWith("/api/v1/") && !isUxpBridgePath) {
       sendJson(request, response, 404, { error: "Not found." }, allowedOrigin);
       return;
     }
     if (!tokenMatches(request.headers.authorization, token)) {
       sendJson(request, response, 401, { error: "A valid panel token is required." }, allowedOrigin);
+      return;
+    }
+
+    if (isUxpBridgePath) {
+      if (!uxpBridgeQueue) {
+        sendJson(request, response, 404, { error: "UXP command bridge is unavailable." }, allowedOrigin);
+        return;
+      }
+
+      if (requestUrl.pathname === "/api/uxp/bridge/commands/next") {
+        if (request.method !== "GET") {
+          sendJson(request, response, 405, { error: "Command polling is available only through GET." }, allowedOrigin);
+          return;
+        }
+        const command = uxpBridgeQueue.takeNextCommand();
+        if (!command) {
+          setBaseHeaders(response);
+          setCorsHeaders(request, response, allowedOrigin);
+          response.writeHead(204);
+          response.end();
+          return;
+        }
+        sendJson(request, response, 200, command, allowedOrigin);
+        return;
+      }
+
+      const resultRoute = requestUrl.pathname.match(/^\/api\/uxp\/bridge\/commands\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/result$/i);
+      if (resultRoute) {
+        if (request.method !== "POST") {
+          sendJson(request, response, 405, { error: "Command results are accepted only through POST." }, allowedOrigin);
+          return;
+        }
+        if (!String(request.headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+          sendJson(request, response, 415, { error: "Content-Type must be application/json." }, allowedOrigin);
+          return;
+        }
+        let body;
+        try {
+          body = await readJsonBody(request, MAX_UXP_RESULT_BYTES);
+        } catch (error) {
+          sendJson(request, response, Number.isInteger(error?.statusCode) ? error.statusCode : 400, { error: error instanceof Error ? error.message : String(error) }, allowedOrigin);
+          return;
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          sendJson(request, response, 400, { error: "Expected a command result object." }, allowedOrigin);
+          return;
+        }
+        const keys = Object.keys(body);
+        const successShape = body.ok === true && keys.length === 2 && keys.includes("ok") && keys.includes("result");
+        const errorShape = body.ok === false && keys.length === 2 && keys.includes("ok") && keys.includes("error") && typeof body.error === "string" && body.error.length > 0;
+        if (!successShape && !errorShape) {
+          sendJson(request, response, 400, { error: "Expected {ok:true,result} or {ok:false,error}." }, allowedOrigin);
+          return;
+        }
+        const state = uxpBridgeQueue.completeCommand(resultRoute[1], body);
+        if (state === "unknown") {
+          sendJson(request, response, 404, { error: "Command is unknown or has expired." }, allowedOrigin);
+          return;
+        }
+        if (state === "not-delivered") {
+          sendJson(request, response, 409, { error: "Command has not been delivered to the UXP panel." }, allowedOrigin);
+          return;
+        }
+        if (state === "expired" || state === "duplicate") {
+          sendJson(request, response, 200, { accepted: true, ignored: true }, allowedOrigin);
+          return;
+        }
+        sendJson(request, response, 200, { accepted: true }, allowedOrigin);
+        return;
+      }
+
+      sendJson(request, response, 404, { error: "Not found." }, allowedOrigin);
       return;
     }
 
@@ -257,9 +332,10 @@ export async function startPanelHttpServer({
   trustedScriptDirectory = process.env.INDESIGN_TRUSTED_SCRIPT_DIR,
   getStatus,
   runScript,
+  uxpBridgeQueue,
 } = {}) {
   if (enabled !== "true") return null;
-  const server = createPanelHttpServer({ trustedScriptDirectory, getStatus, runScript });
+  const server = createPanelHttpServer({ trustedScriptDirectory, getStatus, runScript, uxpBridgeQueue });
   await new Promise((resolve, reject) => {
     const onError = error => reject(error);
     server.once("error", onError);

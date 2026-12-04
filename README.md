@@ -24,15 +24,17 @@ The server exposes fixed document tools and does not accept arbitrary inline cod
 2. The AI client turns that brief into page measurements, colors, text, and element positions.
 3. The local MCP server validates the request and sends it to the InDesign desktop application through Windows COM automation.
 4. InDesign creates the document. The server saves an editable INDD file and can also export a PDF.
-5. An optional dockable UXP panel can show the active document and run an approved JSX through the local MCP API.
+5. The optional dockable UXP panel can expose document inspection and text-frame tools through a fixed local action queue, and can run an approved JSX through the local MCP API.
 
-Coordinates use points and are measured from each page's top-left corner. The server sets the document's measurement units and ruler origin before placing objects, so the layout does not depend on the user's ruler preferences.
+Coordinates in the COM layout tools use points measured from each page's top-left corner. The server sets the document's measurement units and ruler origin before placing those objects, so those layouts do not depend on the user's ruler preferences. UXP frame creation passes point bounds directly to InDesign relative to its current ruler zero point, as described in Adobe's [measurements guide](https://developer.adobe.com/indesign/uxp/resources/fundamentals/measurements-and-positioning/); that path has not been host-verified.
 
 ## Tested status
 
 The MCP-to-InDesign workflow has been verified on Windows with Adobe InDesign 2027 (version 22.0.0.104): a live MCP client queried InDesign, created a one-page document, exported a PDF, and confirmed that the saved document was open in InDesign.
 
 Other InDesign versions and the individual AI client integrations have not been verified end to end. This is an early community project; review generated layouts before using them in production or for print.
+
+The new UXP document tools have not been verified end to end inside InDesign. In particular, visually confirm new-frame placement because the UXP path does not normalize InDesign's current ruler zero point. The existing COM verification does not cover these UXP tools.
 
 ## Requirements
 
@@ -65,6 +67,8 @@ The dockable UXP panel is optional and off by default. Set `INDESIGN_PANEL_HTTP_
 
 The panel's UXP WebView and network permissions allow only `http://127.0.0.1:4318`; no remote service or `domains: "all"` permission is used. Load `uxp-panel/manifest.json` with UXP Developer Tool to develop or install the panel. See [Client setup](docs/client-setup.md) for configuration. The panel source has not been loaded into InDesign as part of this release work.
 
+The UXP document tools require `INDESIGN_PANEL_HTTP_ENABLED=true`, a running MCP panel API, and the InDesign MCP UXP panel loaded and connected in InDesign. They do not fall back to COM or launch InDesign; the existing COM tools keep their current behavior. See the [UXP bridge guide](docs/uxp-bridge.md) for the tool actions, identifier and text limits, queue timeout, and coordinate caveat.
+
 ## Try it
 
 Ask your AI client for something like:
@@ -85,6 +89,13 @@ Choose an output folder you trust, then review the resulting INDD document in In
 | indesign_add_text_frame | Adds text to a page in the active document. |
 | indesign_save_active_document | Saves the active document to its current or a new path. |
 | indesign_export_pdf | Exports the active or selected document to PDF. |
+| indesign_uxp_status | Reports local UXP API/panel connection state and, when connected, active-document metadata. |
+| indesign_uxp_inspect_document | Reads document, page, and text-frame metadata, overflow/locked state, and link health. |
+| indesign_uxp_read_text_frame | Reads text from an explicitly identified frame, up to 50,000 characters. |
+| indesign_uxp_set_text_frame | Replaces the full contents of an explicitly identified, unlocked frame. |
+| indesign_uxp_create_text_frame | Creates a frame on an explicitly identified page using point bounds and supplied text. |
+| indesign_uxp_list_paragraph_styles | Lists paragraph styles and group paths for an identified document. |
+| indesign_uxp_apply_paragraph_style | Applies a listed paragraph style to a frame or one paragraph, preserving overrides. |
 
 ## Limits
 
@@ -93,11 +104,12 @@ Choose an output folder you trust, then review the resulting INDD document in In
 - Images must already exist as local files. The server does not download or generate images.
 - PDF export uses InDesign's current export settings.
 - Editing tools can change the active document. PDF overwrite requires an explicit option; review paths and overwrite settings before a tool call.
+- UXP tools accept optional `timeout_ms` from 1,000 to 120,000, defaulting to 30,000. A timed-out write may still complete, so inspect the document before retrying; a frame-creation retry can create a duplicate. Frame creation uses InDesign's current ruler zero point; verify placement visually. See the [UXP bridge guide](docs/uxp-bridge.md).
 
 ## Privacy and data flow
 
-- The MCP server communicates with the AI client over local stdio and with InDesign through local Windows COM automation. This repository contains no project-operated remote service or document-upload endpoint.
-- The optional UXP panel API is disabled by default, binds only to IPv4 loopback, and requires exact-origin pairing plus a bearer token for API data and script execution.
+- The MCP server communicates with the AI client over local stdio. Existing document tools use local Windows COM automation; the opt-in UXP tools use the local InDesign panel over loopback HTTP. This repository contains no project-operated remote service or document-upload endpoint.
+- The optional UXP panel API is disabled by default, binds only to IPv4 loopback, and requires exact-origin pairing plus a bearer token for API data and script execution. These controls do not authenticate against a malicious process running as the same Windows user; treat same-user local processes as trusted.
 - The trusted-script folder is disabled by default. Its scripts run with InDesign's full local permissions and are not sandboxed; review them before use.
 - The AI client and its provider still process prompts and tool results under their own policies. This project cannot change those policies.
 - indesign_status may return open document names, full local paths, and page counts. Other tools can open files or create and modify files at paths supplied in a request.

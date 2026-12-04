@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { startOptionalPanelHttpServer } from "./panel-http.js";
+import { createUxpBridgeQueue, DEFAULT_UXP_COMMAND_TIMEOUT_MS, MAX_UXP_COMMAND_TIMEOUT_MS } from "./uxp-bridge.js";
 import { resolveTrustedJsxPath } from "./trusted-script-path.js";
 import { VERSION } from "./version.js";
 import * as z from "zod/v4";
@@ -15,6 +16,8 @@ const BRIDGE = path.join(ROOT, "bridge", "indesign.ps1");
 const POWERSHELL = process.env.POWERSHELL_EXE || "powershell.exe";
 const MAX_BRIDGE_PAYLOAD = 24000;
 const WINDOWS = process.platform === "win32";
+const uxpBridgeQueue = createUxpBridgeQueue();
+let panelHttpServer = null;
 
 function jsLiteral(value) {
   return JSON.stringify(value)
@@ -116,6 +119,66 @@ function callInDesign(script, { connectExistingOnly = false } = {}) {
   );
   bridgeQueue = execution.then(() => undefined, () => undefined);
   return execution;
+}
+
+function uxpPanelReadyState() {
+  const queueStatus = uxpBridgeQueue.getStatus();
+  const apiEnabled = process.env.INDESIGN_PANEL_HTTP_ENABLED === "true";
+  const apiListening = Boolean(panelHttpServer);
+  return {
+    apiEnabled,
+    apiListening,
+    pollerConnected: apiEnabled && apiListening && queueStatus.pollerConnected,
+    queuedCount: queueStatus.queuedCount,
+  };
+}
+
+async function callUxp(action, input, { timeoutMs = DEFAULT_UXP_COMMAND_TIMEOUT_MS, mutating = false } = {}) {
+  const state = uxpPanelReadyState();
+  if (!state.apiEnabled) {
+    throw new Error("UXP tools are disabled. Set INDESIGN_PANEL_HTTP_ENABLED=true and restart the MCP server.");
+  }
+  if (!state.apiListening) {
+    throw new Error("The local UXP panel API is unavailable. Check the MCP server log for a port or startup error.");
+  }
+  if (!state.pollerConnected) {
+    throw new Error("The UXP panel is not connected. Load the InDesign MCP panel in InDesign, then retry.");
+  }
+  try {
+    return await uxpBridgeQueue.enqueueAndWait(action, input, { timeoutMs });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (mutating && message.startsWith("UXP command timed out after ")) {
+      if (message.includes("do not retry blindly")) throw error;
+      const retryWarning = message.includes("may still have completed")
+        ? "Do not retry blindly; inspect the target document before another call."
+        : "The UXP panel may still have completed this write. Inspect the target document before retrying; do not retry blindly.";
+      throw new Error(`${message} ${retryWarning}`);
+    }
+    throw error;
+  }
+}
+
+const uxpDomIdSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+  .describe("Positive numeric InDesign DOM ID returned by an indesign_uxp_inspect_document result");
+
+const uxpTextSchema = z.string().max(50000).describe("Text content; maximum 50,000 characters");
+
+const uxpTimeoutSchema = z.number().int().min(1000).max(MAX_UXP_COMMAND_TIMEOUT_MS).optional()
+  .describe("Optional wait in milliseconds; defaults to 30,000 and is limited to 1,000–120,000");
+
+const uxpBoundsSchema = z.tuple([
+  z.number().min(-200000).max(200000),
+  z.number().min(-200000).max(200000),
+  z.number().min(-200000).max(200000),
+  z.number().min(-200000).max(200000),
+]).describe("[top, left, bottom, right] in points, relative to InDesign's current ruler zero point");
+
+function validateUxpBounds(bounds) {
+  const [top, left, bottom, right] = bounds;
+  if (bottom <= top || right <= left) {
+    throw new Error("The bottom coordinate must be below top, and right must be greater than left.");
+  }
 }
 
 async function runBridge(script, { connectExistingOnly = false } = {}) {
@@ -457,6 +520,114 @@ function createServer() {
     annotations: { readOnlyHint: true },
   }, async () => callInDesign(documentStatusScript()));
 
+  register(server, "indesign_uxp_status", {
+    description: "Reports whether the opt-in local UXP bridge is configured, listening, and connected to a loaded InDesign panel, then reads active-document metadata through UXP when the panel is online. This tool does not use COM or launch InDesign.",
+    inputSchema: z.object({ timeout_ms: uxpTimeoutSchema }).strict(),
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  }, async args => {
+    const state = uxpPanelReadyState();
+    if (!state.apiEnabled) {
+      return { ...state, panelConnected: false, indesign: null, error: "UXP tools are disabled. Set INDESIGN_PANEL_HTTP_ENABLED=true and restart the MCP server." };
+    }
+    if (!state.apiListening) {
+      return { ...state, panelConnected: false, indesign: null, error: "The local UXP panel API is unavailable. Check the MCP server log for a port or startup error." };
+    }
+    if (!state.pollerConnected) {
+      return { ...state, panelConnected: false, indesign: null, error: "No UXP panel poller is connected. Load the InDesign MCP panel in InDesign." };
+    }
+    try {
+      const indesign = await callUxp("status", {}, { timeoutMs: args.timeout_ms });
+      return { ...state, panelConnected: true, indesign };
+    } catch (error) {
+      return { ...state, panelConnected: false, indesign: null, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+
+  register(server, "indesign_uxp_inspect_document", {
+    description: "Reads document metadata, pages, and text-frame metadata (including locked and overflow states) through the loaded UXP panel. Omitting document_id inspects the active document. Returns DOM IDs for explicit later frame operations.",
+    inputSchema: z.object({
+      document_id: uxpDomIdSchema.optional().describe("Optional positive numeric Document.id; omit to inspect the active document"),
+      timeout_ms: uxpTimeoutSchema,
+    }).strict(),
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  }, async args => callUxp("inspect_document", args.document_id === undefined ? {} : { documentId: args.document_id }, { timeoutMs: args.timeout_ms }));
+
+  register(server, "indesign_uxp_read_text_frame", {
+    description: "Reads the text in one explicitly identified text frame through UXP. Use IDs returned by indesign_uxp_inspect_document; text is capped at 50,000 characters and may be marked truncated.",
+    inputSchema: z.object({
+      document_id: uxpDomIdSchema.describe("Positive numeric Document.id from the inspection result"),
+      text_frame_id: uxpDomIdSchema.describe("Positive numeric TextFrame.id from the inspection result"),
+      timeout_ms: uxpTimeoutSchema,
+    }).strict(),
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  }, async args => callUxp("read_text_frame", {
+    documentId: args.document_id,
+    textFrameId: args.text_frame_id,
+  }, { timeoutMs: args.timeout_ms }));
+
+  register(server, "indesign_uxp_set_text_frame", {
+    description: "Replaces the entire contents of one explicitly identified text frame through UXP. The frame must not be locked; this modifies the document and can affect its saved state. Use IDs returned by inspection. After a timeout, the panel may still have completed the write; inspect the frame before retrying and do not retry blindly.",
+    inputSchema: z.object({
+      document_id: uxpDomIdSchema.describe("Positive numeric Document.id from the inspection result"),
+      text_frame_id: uxpDomIdSchema.describe("Positive numeric TextFrame.id from the inspection result"),
+      text: uxpTextSchema,
+      timeout_ms: uxpTimeoutSchema,
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  }, async args => callUxp("set_text_frame", {
+    documentId: args.document_id,
+    textFrameId: args.text_frame_id,
+    text: args.text,
+  }, { timeoutMs: args.timeout_ms, mutating: true }));
+
+  register(server, "indesign_uxp_create_text_frame", {
+    description: "Creates a text frame on one explicitly identified page in one explicitly identified document through UXP. Coordinates are passed directly as point-valued [top, left, bottom, right] bounds and use InDesign's current ruler zero point; verify placement in InDesign because this UXP path has not been host-verified. After a timeout, the frame may still have been created; inspect before retrying and do not retry blindly.",
+    inputSchema: z.object({
+      document_id: uxpDomIdSchema.describe("Positive numeric Document.id from the inspection result"),
+      page_id: uxpDomIdSchema.describe("Positive numeric Page.id from the inspection result"),
+      bounds_pt: uxpBoundsSchema,
+      text: uxpTextSchema,
+      timeout_ms: uxpTimeoutSchema,
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  }, async args => {
+    validateUxpBounds(args.bounds_pt);
+    return callUxp("create_text_frame", {
+      documentId: args.document_id,
+      pageId: args.page_id,
+      boundsPt: args.bounds_pt,
+      text: args.text,
+    }, { timeoutMs: args.timeout_ms, mutating: true });
+  });
+
+  register(server, "indesign_uxp_list_paragraph_styles", {
+    description: "Lists paragraph styles in one explicitly identified document, including their group paths and numeric IDs. Use this before applying a style. Read-only and may return a truncated catalog.",
+    inputSchema: z.object({
+      document_id: uxpDomIdSchema.describe("Positive numeric Document.id from the inspection result"),
+      timeout_ms: uxpTimeoutSchema,
+    }).strict(),
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  }, async args => callUxp("list_paragraph_styles", {
+    documentId: args.document_id,
+  }, { timeoutMs: args.timeout_ms }));
+
+  register(server, "indesign_uxp_apply_paragraph_style", {
+    description: "Applies one paragraph style from the explicitly identified document to all paragraphs in an explicitly identified text frame, or to one zero-based paragraph when paragraph_index is supplied. Formatting overrides are preserved. This changes the document. After a timeout, the style may still have been applied; inspect before retrying and do not retry blindly.",
+    inputSchema: z.object({
+      document_id: uxpDomIdSchema.describe("Positive numeric Document.id from the inspection result"),
+      text_frame_id: uxpDomIdSchema.describe("Positive numeric TextFrame.id from the inspection result"),
+      paragraph_style_id: uxpDomIdSchema.describe("Positive numeric ParagraphStyle.id from indesign_uxp_list_paragraph_styles"),
+      paragraph_index: z.number().int().min(0).optional().describe("Optional zero-based paragraph index within the frame; omit to apply to every paragraph"),
+      timeout_ms: uxpTimeoutSchema,
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  }, async args => callUxp("apply_paragraph_style", {
+    documentId: args.document_id,
+    textFrameId: args.text_frame_id,
+    paragraphStyleId: args.paragraph_style_id,
+    ...(args.paragraph_index === undefined ? {} : { paragraphIndex: args.paragraph_index }),
+  }, { timeoutMs: args.timeout_ms, mutating: true }));
+
   register(server, "indesign_run_trusted_script", {
     description: "Run one user-approved .jsx file beneath INDESIGN_TRUSTED_SCRIPT_DIR. Only relative paths are accepted. This executes trusted local InDesign code, which can change documents, files, and preferences; it never starts a new InDesign instance. Call only after the user explicitly approves the specific script.",
     inputSchema: z.object({
@@ -621,9 +792,10 @@ function createServer() {
   return server;
 }
 
-const panelHttpServer = await startOptionalPanelHttpServer({
+panelHttpServer = await startOptionalPanelHttpServer({
   getStatus: async () => callInDesign(activeDocumentStatusScript(), { connectExistingOnly: true }),
   runScript: runTrustedScript,
+  uxpBridgeQueue,
 });
 if (panelHttpServer) console.error("[panel] Local InDesign panel API listening on 127.0.0.1:4318.");
 

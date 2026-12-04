@@ -13,7 +13,7 @@
       "type": "panel",
       "id": "indesignMcpPanel",
       "label": { "default": "InDesign MCP" },
-      "description": { "default": "Inspect the active document and run an approved JSX from the trusted folder." },
+      "description": { "default": "Inspect InDesign documents and perform allowlisted text-frame operations through the local MCP bridge." },
       "minimumSize": { "width": 260, "height": 360 },
       "preferredDockedSize": { "width": 320, "height": 560 },
       "preferredFloatingSize": { "width": 400, "height": 620 }
@@ -26,7 +26,7 @@
     "webview": {
       "allow": "yes",
       "domains": ["http://127.0.0.1:4318"],
-      "enableMessageBridge": "no"
+      "enableMessageBridge": "localAndRemote"
     }
   }
 }

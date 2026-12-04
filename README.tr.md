@@ -24,15 +24,17 @@ Sunucu sabit belge araçları sunar ve istek içindeki rastgele kodu çalıştı
 2. İstemci isteği sayfa ölçülerine, renklere, metinlere ve öğe konumlarına dönüştürür.
 3. Yerel MCP sunucusu isteği doğrular ve Windows COM otomasyonu üzerinden masaüstü InDesign'a iletir.
 4. InDesign belgeyi oluşturur. Sunucu düzenlenebilir bir INDD dosyası kaydeder ve istenirse PDF dışa aktarır.
-5. İsteğe bağlı dock edilebilir UXP paneli etkin belgeyi gösterir ve yerel MCP API'si üzerinden onaylı JSX'yi çalıştırır.
+5. İsteğe bağlı dock edilebilir UXP paneli, sabit bir yerel işlem kuyruğu üzerinden belge inceleme ve metin çerçevesi araçlarını sunabilir; onaylı JSX'yi de yerel MCP API'si üzerinden çalıştırabilir.
 
-Koordinatlar punto cinsindendir ve her sayfanın sol üst köşesinden ölçülür. Sunucu nesneleri yerleştirmeden önce belge ölçü birimlerini ve cetvel başlangıcını ayarlar; böylece düzen, kullanıcının cetvel tercihlerine bağlı kalmaz.
+COM düzen araçlarındaki koordinatlar punto cinsindendir ve her sayfanın sol üst köşesinden ölçülür. Sunucu bu nesneleri yerleştirmeden önce belge ölçü birimlerini ve cetvel başlangıcını ayarlar; böylece bu düzenler cetvel tercihine bağlı kalmaz. UXP çerçeve oluşturma punto sınırlarını mevcut cetvel sıfır noktasına göre doğrudan InDesign'a gönderir; Adobe'nin [ölçü kılavuzunda](https://developer.adobe.com/indesign/uxp/resources/fundamentals/measurements-and-positioning/) anlatılan bu yol InDesign içinde doğrulanmadı.
 
 ## Test durumu
 
 MCP ile InDesign arasındaki ana akış Windows ve Adobe InDesign 2027 (22.0.0.104) üzerinde doğrulandı: canlı bir MCP istemcisi InDesign durumunu sorguladı, tek sayfalı bir belge oluşturdu, PDF dışa aktardı ve kaydedilen belgenin InDesign'da açık olduğunu yeniden kontrol etti.
 
 Diğer InDesign sürümleri ve her yapay zekâ istemcisinin kendi yapılandırması uçtan uca doğrulanmadı. Bu erken aşamadaki topluluk projesinde üretilen düzenleri üretimde veya baskıda kullanmadan önce inceleyin.
+
+Yeni UXP belge araçları InDesign içinde uçtan uca doğrulanmadı. Özellikle UXP yolu InDesign'ın mevcut cetvel sıfır noktasını normalize etmediğinden yeni çerçevenin yerleşimini görsel olarak kontrol edin. Mevcut COM doğrulaması bu UXP araçlarını kapsamaz.
 
 ## Gereksinimler
 
@@ -65,6 +67,8 @@ Dock edilebilir UXP paneli isteğe bağlıdır ve varsayılan olarak kapalıdır
 
 Panelin UXP WebView ve ağ izinleri yalnız `http://127.0.0.1:4318` adresini kapsar; uzak servis veya `domains: "all"` izni yoktur. Geliştirmek ya da yüklemek için `uxp-panel/manifest.json` dosyasını UXP Developer Tool ile açın. Ayrıntılar için [Türkçe istemci kurulumuna](docs/client-setup.tr.md) bakın. Bu sürüm çalışmasında panel InDesign'a yüklenmedi.
 
+UXP belge araçları için `INDESIGN_PANEL_HTTP_ENABLED=true`, çalışan MCP panel API'si ve InDesign'a yüklenip bağlanmış InDesign MCP UXP paneli gerekir. Bu araçlar COM'a geri dönmez veya InDesign'ı başlatmaz; mevcut COM araçlarının davranışı değişmez. Araç işlemleri, kimlik ve metin sınırları, kuyruk zaman aşımı ve koordinat uyarısı için [UXP köprü kılavuzuna](docs/uxp-bridge.md) bakın.
+
 ## İlk deneme
 
 Yapay zekâ istemcine şu isteğe benzer bir şey yaz:
@@ -85,6 +89,13 @@ Güvendiğin bir çıktı klasörü seç ve oluşturulan INDD belgesini InDesign
 | indesign_add_text_frame | Etkin belgeye metin çerçevesi ekler. |
 | indesign_save_active_document | Etkin belgeyi mevcut veya yeni bir konuma kaydeder. |
 | indesign_export_pdf | Etkin ya da seçilen belgeyi PDF'ye aktarır. |
+| indesign_uxp_status | Yerel UXP API/panel bağlantısını ve bağlantı varsa etkin belge bilgisini verir. |
+| indesign_uxp_inspect_document | Belge, sayfa ve metin çerçevesi metaverisini; taşma/kilit durumları ve bağlantı sağlığı dahil okur. |
+| indesign_uxp_read_text_frame | Açıkça kimliği belirtilen bir çerçeveden en fazla 50.000 karakter okur. |
+| indesign_uxp_set_text_frame | Açıkça belirtilen, kilitli olmayan çerçevenin tüm içeriğini değiştirir. |
+| indesign_uxp_create_text_frame | Belirtilen sayfada punto sınırları ve içerikle bir çerçeve oluşturur. |
+| indesign_uxp_list_paragraph_styles | Belirtilen belgedeki paragraf stillerini ve grup yollarını listeler. |
+| indesign_uxp_apply_paragraph_style | Listelenen paragraf stilini biçimlendirme override'larını koruyarak çerçeveye veya tek paragrafa uygular. |
 
 ## Sınırlar
 
@@ -93,11 +104,12 @@ Güvendiğin bir çıktı klasörü seç ve oluşturulan INDD belgesini InDesign
 - Görseller bilgisayarda önceden bulunmalıdır. Sunucu internetten görsel indirmez veya görsel üretmez.
 - PDF, InDesign'ın o anki dışa aktarma ayarlarıyla oluşturulur.
 - Düzenleme araçları etkin belgeyi değiştirebilir. Mevcut PDF'nin üzerine yazmak ayrıca açıkça istenmelidir; araç çağrısından önce dosya yollarını ve üzerine yazma ayarlarını inceleyin.
+- UXP araçları isteğe bağlı `timeout_ms` alanını 1.000–120.000 aralığında kabul eder; varsayılan 30.000'dir. Zaman aşımına uğrayan bir yazma yine de tamamlanmış olabilir; yeniden denemeden önce belgeyi inceleyin. Çerçeve oluşturmayı tekrarlamak yinelenen çerçeve yaratabilir. Çerçeve konumu InDesign'ın mevcut cetvel sıfır noktasını kullanır; yerleşimi görsel olarak doğrulayın. [UXP köprü kılavuzuna](docs/uxp-bridge.md) bakın.
 
 ## Gizlilik ve veri akışı
 
-- MCP sunucusu yapay zekâ istemcisiyle yerel stdio, InDesign'la yerel Windows COM üzerinden haberleşir. Bu repoda proje tarafından işletilen uzak bir hizmet veya belge yükleme uç noktası yoktur.
-- İsteğe bağlı UXP panel API'si varsayılan olarak kapalıdır; yalnız IPv4 loopback üzerinde dinler ve API verisi/çalıştırma için tam-kaynak eşleştirmesi ile bearer token ister.
+- MCP sunucusu yapay zekâ istemcisiyle yerel stdio üzerinden haberleşir. Mevcut belge araçları yerel Windows COM kullanır; isteğe bağlı UXP araçları yerel InDesign panelini loopback HTTP üzerinden kullanır. Bu repoda proje tarafından işletilen uzak bir hizmet veya belge yükleme uç noktası yoktur.
+- İsteğe bağlı UXP panel API'si varsayılan olarak kapalıdır; yalnız IPv4 loopback üzerinde dinler ve API verisi/çalıştırma için tam-kaynak eşleştirmesi ile bearer token ister. Bu kontroller aynı Windows kullanıcısıyla çalışan kötü amaçlı bir sürece karşı kimlik doğrulaması sağlamaz; aynı kullanıcının yerel süreçlerini güvenilir kabul edin.
 - Güvenilen betik klasörü varsayılan olarak kapalıdır. Betikler InDesign'ın tüm yerel izinleriyle çalışır ve sandbox değildir; kullanmadan önce inceleyin.
 - Yapay zekâ istemcisi ve bağlı olduğu sağlayıcı, istemleri ve araç sonuçlarını kendi gizlilik politikalarına göre işler. Bu proje o politikaları değiştiremez.
 - indesign_status açık belgelerin adlarını, tam yerel yollarını ve sayfa sayılarını döndürebilir. Diğer araçlar istekle verilen yolları açabilir veya bu konumlarda dosya oluşturup değiştirebilir.

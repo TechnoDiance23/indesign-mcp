@@ -55,6 +55,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .document-name { margin: 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 600; }
 .document-meta { margin: 5px 0 0; color: var(--muted); font-size: 10px; }
 .empty-copy, .warning-copy { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.bridge-block { min-height: 90px; }
 label:not(.approval-row) { display: block; margin: 9px 0 5px; color: var(--muted); font-size: 10px; font-weight: 600; }
 select { width: 100%; min-width: 0; height: 31px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--text); background: var(--control); font-size: 11px; }
 .script-block { display: flex; flex-direction: column; gap: 8px; }

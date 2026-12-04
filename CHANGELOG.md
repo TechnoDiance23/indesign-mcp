@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### English
+
+- Added opt-in UXP MCP tools for bridge status, document/page/text-frame inspection and link health, capped frame text reads, whole-frame text replacement, text-frame creation, and paragraph-style listing/application. These use fixed allowlisted actions and require the loaded UXP panel; they do not use COM or launch InDesign.
+- Added an optional per-call UXP wait timeout; write timeouts warn that the panel may still have completed the action and should be inspected before retrying.
+- Documented UXP runtime limits and InDesign's unnormalized ruler-zero coordinate behavior in English and Turkish.
+
+### Türkçe
+
+- Köprü durumu, belge/sayfa/metin çerçevesi incelemesi ve bağlantı sağlığı, sınırlandırılmış çerçeve metni okuma, çerçevenin tüm metnini değiştirme, metin çerçevesi oluşturma ve paragraf stili listeleme/uygulama için isteğe bağlı UXP MCP araçları eklendi. Sabit izin listesindeki işlemleri kullanır, yüklenmiş UXP panelini gerektirir; COM kullanmaz veya InDesign'ı başlatmaz.
+- Araç çağrısı başına isteğe bağlı UXP bekleme zaman aşımı eklendi; yazma zaman aşımında işlemin panelde tamamlanmış olabileceği ve yeniden denemeden önce belgenin incelenmesi gerektiği bildirilir.
+- UXP çalışma zamanı sınırları ve normalize edilmeyen cetvel-sıfır koordinat davranışı İngilizce ve Türkçe belgelendi.
+
 ## 0.3.0 — 2026-12-04
 
 ### English

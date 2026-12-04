@@ -12,7 +12,7 @@
       <header class="panel-header">
         <div>
           <p class="eyebrow">YEREL MCP ARACI</p>
-          <h1>Belge ve betikler</h1>
+          <h1>Etkin belge</h1>
         </div>
         <button id="refreshButton" class="quiet-button" type="button" aria-label="Durumu yenile">Yenile</button>
       </header>
@@ -30,6 +30,14 @@
         <div id="documentCard" class="document-card">
           <p class="empty-copy">Bağlandıktan sonra açık belge bilgisi görünür.</p>
         </div>
+      </section>
+
+      <section class="section-block bridge-block" aria-labelledby="bridgeHeading">
+        <div class="section-heading">
+          <h2 id="bridgeHeading">Yerel UXP köprüsü</h2>
+        </div>
+        <p id="bridgeInfo" class="empty-copy" aria-live="polite">Panel açıkken MCP kuyruğundan belgeyi inceleme, metin çerçevesi okuma/değiştirme, çerçeve oluşturma ve paragraf stili listeleme/uygulama işlemleri kullanılabilir.</p>
+        <p id="commandStatus" class="run-status" role="status" aria-live="polite"></p>
       </section>
 
       <section class="section-block script-block" aria-labelledby="scriptsHeading">

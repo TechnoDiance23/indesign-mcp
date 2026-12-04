@@ -37,7 +37,7 @@ test("UXP manifest scopes host and localhost permissions to InDesign", async () 
   assert.deepEqual(manifest.requiredPermissions.network.domains, ["http://127.0.0.1:4318"]);
   assert.deepEqual(manifest.requiredPermissions.webview.domains, ["http://127.0.0.1:4318"]);
   assert.equal(manifest.requiredPermissions.webview.allow, "yes");
-  assert.equal(manifest.requiredPermissions.webview.enableMessageBridge, "no");
+  assert.equal(manifest.requiredPermissions.webview.enableMessageBridge, "localAndRemote");
   assert.ok(!JSON.stringify(manifest.requiredPermissions).includes('"all"'));
   assert.equal(PANEL_HTTP_HOST, "127.0.0.1");
   assert.equal(PANEL_HTTP_PORT, 4318);
