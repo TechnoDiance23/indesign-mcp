@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate on Node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24, 26]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check package and MCPB metadata
+        run: |
+          node --input-type=module <<'NODE'
+          import { existsSync, readFileSync } from 'node:fs';
+
+          const packageJson = JSON.parse(readFileSync('package.json', 'utf8'));
+          const packageLock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+          const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
+          const uxpManifest = JSON.parse(readFileSync('uxp-panel/manifest.json', 'utf8'));
+          const serverJson = JSON.parse(readFileSync('server.json', 'utf8'));
+          const versionSource = readFileSync('src/version.js', 'utf8');
+
+          if (packageJson.name !== manifest.name) {
+            throw new Error(`Package name ${packageJson.name} does not match MCPB name ${manifest.name}`);
+          }
+          const versions = {
+            package: packageJson.version,
+            lockfile: packageLock.version,
+            lock: packageLock.packages?.['']?.version,
+            mcpb: manifest.version,
+            uxp: uxpManifest.version,
+            server: serverJson.version,
+            registryPackage: serverJson.packages?.[0]?.version,
+          };
+          if (new Set(Object.values(versions)).size !== 1 || Object.values(versions).some(version => !version)) {
+            throw new Error(`Release versions do not agree: ${JSON.stringify(versions)}`);
+          }
+          if (serverJson.name !== packageJson.mcpName || serverJson.packages?.[0]?.identifier !== packageJson.name) {
+            throw new Error('MCP Registry metadata does not match package.json');
+          }
+          if (!versionSource.includes(`VERSION = "${packageJson.version}"`)) {
+            throw new Error('src/version.js does not match package.json version');
+          }
+          if (packageJson.license !== 'MIT' || manifest.license !== 'MIT') {
+            throw new Error('Both package.json and manifest.json must keep the MIT license');
+          }
+          if (!manifest.server?.entry_point || !existsSync(manifest.server.entry_point)) {
+            throw new Error(`MCPB entry point is missing: ${manifest.server?.entry_point ?? '(unset)'}`);
+          }
+          NODE
+
+      - name: Validate and build MCPB package
+        run: |
+          npx --yes @anthropic-ai/mcpb validate manifest.json
+          npx --yes @anthropic-ai/mcpb pack . "$RUNNER_TEMP/indesign-mcp-ci.mcpb"
+          test -s "$RUNNER_TEMP/indesign-mcp-ci.mcpb"

@@ -1,0 +1,91 @@
+name: Release MCPB
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build MCPB and create GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Match MCPB version to release tag
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tags must use vMAJOR.MINOR.PATCH (received: $GITHUB_REF_NAME)" >&2
+            exit 1
+          fi
+
+          TAG_VERSION="${GITHUB_REF_NAME#v}" node --input-type=module <<'NODE'
+          import { existsSync, readFileSync } from 'node:fs';
+
+          const packageJson = JSON.parse(readFileSync('package.json', 'utf8'));
+          const packageLock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+          const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
+          const uxpManifest = JSON.parse(readFileSync('uxp-panel/manifest.json', 'utf8'));
+          const serverJson = JSON.parse(readFileSync('server.json', 'utf8'));
+          const versionSource = readFileSync('src/version.js', 'utf8');
+          const tagVersion = process.env.TAG_VERSION;
+
+          if (packageJson.name !== manifest.name) {
+            throw new Error(`Package name ${packageJson.name} does not match MCPB name ${manifest.name}`);
+          }
+          const versions = {
+            tag: tagVersion,
+            package: packageJson.version,
+            lockfile: packageLock.version,
+            lock: packageLock.packages?.['']?.version,
+            mcpb: manifest.version,
+            uxp: uxpManifest.version,
+            server: serverJson.version,
+            registryPackage: serverJson.packages?.[0]?.version,
+          };
+          if (new Set(Object.values(versions)).size !== 1 || Object.values(versions).some(version => !version)) {
+            throw new Error(`Release tag and package versions do not agree: ${JSON.stringify(versions)}`);
+          }
+          if (serverJson.name !== packageJson.mcpName || serverJson.packages?.[0]?.identifier !== packageJson.name) {
+            throw new Error('MCP Registry metadata does not match package.json');
+          }
+          if (!versionSource.includes(`VERSION = "${tagVersion}"`)) {
+            throw new Error('src/version.js does not match release tag');
+          }
+          if (packageJson.license !== 'MIT' || manifest.license !== 'MIT') {
+            throw new Error('Both package.json and manifest.json must keep the MIT license');
+          }
+          if (!manifest.server?.entry_point || !existsSync(manifest.server.entry_point)) {
+            throw new Error(`MCPB entry point is missing: ${manifest.server?.entry_point ?? '(unset)'}`);
+          }
+          NODE
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Validate and build MCPB package
+        run: |
+          npx --yes @anthropic-ai/mcpb validate manifest.json
+          npx --yes @anthropic-ai/mcpb pack . "indesign-mcp-${GITHUB_REF_NAME}.mcpb"
+          test -s "indesign-mcp-${GITHUB_REF_NAME}.mcpb"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          generate_release_notes: true
+          files: indesign-mcp-${{ github.ref_name }}.mcpb

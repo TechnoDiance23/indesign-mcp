@@ -37,7 +37,7 @@ Diğer InDesign sürümleri ve her yapay zekâ istemcisinin kendi yapılandırma
 ## Gereksinimler
 
 - Windows 10 veya 11
-- Node.js 20 veya üstü ve npm
+- Node.js 22 veya üstü ve npm
 - Windows PowerShell 5.1
 - COM otomasyonu kullanılabilir olan Windows masaüstü Adobe InDesign
 

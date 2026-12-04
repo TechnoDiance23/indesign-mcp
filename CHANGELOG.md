@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 — 2026-12-04
+
+### English
+
+- Added npm and MCP Registry package metadata and automated MCPB validation and release packaging.
+- The optional panel API now closes with the stdio connection, including EOF and termination signals.
+- Raised the minimum supported Node.js version to 22 and added CI coverage for Node 22, 24, and 26.
+
+### Türkçe
+
+- npm ve MCP Registry paket bilgileri ile otomatik MCPB doğrulama ve sürüm paketi oluşturma eklendi.
+- İsteğe bağlı panel API'si, EOF ve sonlandırma sinyalleri dahil, stdio bağlantısıyla birlikte kapanır.
+- Desteklenen en düşük Node.js sürümü 22'ye yükseltildi; CI, Node 22, 24 ve 26 sürümlerini kapsar.
+
 ## 0.2.0 — 2026-12-04
 
 ### English

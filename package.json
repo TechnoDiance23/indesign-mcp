@@ -1,6 +1,7 @@
 {
   "name": "indesign-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "mcpName": "io.github.TechnoDiance23/indesign-mcp",
   "description": "Unofficial local MCP server for Adobe InDesign on Windows",
   "license": "MIT",
   "repository": {
@@ -12,8 +13,11 @@
     "url": "https://github.com/TechnoDiance23/indesign-mcp/issues"
   },
   "type": "module",
-  "engines": { "node": ">=20" },
-  "scripts": { "start": "node src/index.js", "test": "node --test" },
+  "engines": { "node": ">=22" },
+  "bin": {
+    "indesign-mcp": "./src/index.js"
+  },
+  "scripts": { "start": "node src/index.js", "test": "node --test --test-concurrency=1" },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
     "zod": "4.6.7"

@@ -6,20 +6,27 @@ import { PANEL_HTTP_HOST, PANEL_HTTP_PORT } from "../src/panel-http.js";
 const rootUrl = new URL("../", import.meta.url);
 const readJson = async relative => JSON.parse(await readFile(new URL(relative, rootUrl), "utf8"));
 
-test("all package metadata agrees on v0.2.0", async () => {
-  const [pkg, lock, manifest, uxpManifest, versionSource] = await Promise.all([
+test("all package metadata agrees on v0.3.0", async () => {
+  const [pkg, lock, manifest, uxpManifest, serverJson, versionSource, changelog] = await Promise.all([
     readJson("package.json"),
     readJson("package-lock.json"),
     readJson("manifest.json"),
     readJson("uxp-panel/manifest.json"),
+    readJson("server.json"),
     readFile(new URL("../src/version.js", import.meta.url), "utf8"),
+    readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8"),
   ]);
-  assert.equal(pkg.version, "0.2.0");
+  assert.equal(pkg.version, "0.3.0");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(manifest.version, pkg.version);
   assert.equal(uxpManifest.version, pkg.version);
-  assert.match(versionSource, /VERSION = "0\.2\.0"/u);
+  assert.equal(serverJson.version, pkg.version);
+  assert.equal(serverJson.name, pkg.mcpName);
+  assert.equal(serverJson.packages[0].identifier, pkg.name);
+  assert.equal(serverJson.packages[0].version, pkg.version);
+  assert.match(versionSource, /VERSION = "0\.3\.0"/u);
+  assert.match(changelog, /## 0\.3\.0/u);
 });
 
 test("UXP manifest scopes host and localhost permissions to InDesign", async () => {
@@ -44,6 +51,6 @@ test("release includes English and Turkish setup and bilingual changelog", async
   ]);
   assert.match(english, /UXP Developer Tool/u);
   assert.match(turkish, /UXP Developer Tool/u);
-  assert.match(changelog, /0\.2\.0/u);
+  assert.match(changelog, /0\.3\.0/u);
   assert.match(changelog, /Türkçe/u);
 });

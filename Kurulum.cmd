@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo Node.js bulunamadi. Once Node.js 20 veya ustunu kurun.
+  echo Node.js bulunamadi. Once Node.js 22 veya ustunu kurun.
   pause
   exit /b 1
 )
@@ -16,8 +16,8 @@ if not defined NODE_MAJOR (
   pause
   exit /b 1
 )
-if %NODE_MAJOR% LSS 20 (
-  echo Node.js 20 veya ustu gerekli. Bulunan surum:
+if %NODE_MAJOR% LSS 22 (
+  echo Node.js 22 veya ustu gerekli. Bulunan surum:
   node --version
   pause
   exit /b 1

@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -626,9 +627,28 @@ const panelHttpServer = await startOptionalPanelHttpServer({
 });
 if (panelHttpServer) console.error("[panel] Local InDesign panel API listening on 127.0.0.1:4318.");
 
+let resolveStdioShutdown;
+const stdioShutdown = new Promise(resolve => { resolveStdioShutdown = resolve; });
+const onStdioShutdown = () => resolveStdioShutdown();
+let stdioServer;
+
+process.stdin.once("end", onStdioShutdown);
+process.stdin.once("close", onStdioShutdown);
+process.stdin.once("error", onStdioShutdown);
+process.once("SIGINT", onStdioShutdown);
+process.once("SIGTERM", onStdioShutdown);
+
 try {
-  await serveStdio(createServer);
+  stdioServer = serveStdio(createServer);
+  if (process.stdin.readableEnded || process.stdin.destroyed) onStdioShutdown();
+  await stdioShutdown;
 } finally {
+  process.stdin.removeListener("end", onStdioShutdown);
+  process.stdin.removeListener("close", onStdioShutdown);
+  process.stdin.removeListener("error", onStdioShutdown);
+  process.removeListener("SIGINT", onStdioShutdown);
+  process.removeListener("SIGTERM", onStdioShutdown);
+  if (stdioServer) await stdioServer.close();
   if (panelHttpServer) {
     await new Promise(resolve => panelHttpServer.close(resolve));
   }

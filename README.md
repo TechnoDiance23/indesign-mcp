@@ -37,7 +37,7 @@ Other InDesign versions and the individual AI client integrations have not been 
 ## Requirements
 
 - Windows 10 or 11
-- Node.js 20 or newer and npm
+- Node.js 22 or newer and npm
 - Windows PowerShell 5.1
 - Adobe InDesign desktop for Windows with COM automation available
 
