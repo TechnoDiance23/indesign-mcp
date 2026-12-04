@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "indesign-mcp",
   "display_name": "InDesign MCP",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Create editable Adobe InDesign documents from AI-assisted design requests on Windows.",
   "long_description": "A community-built local MCP server for Adobe InDesign on Windows. It creates editable INDD layouts and can export PDFs. The server communicates with InDesign through local Windows COM automation; it does not provide a remote service.",
   "author": {
@@ -40,11 +40,26 @@
         "${__dirname}/src/index.js"
       ],
       "env": {
-        "INDESIGN_LAUNCH_IF_NEEDED": "${user_config.launch_indesign_if_needed}"
+        "INDESIGN_LAUNCH_IF_NEEDED": "${user_config.launch_indesign_if_needed}",
+        "INDESIGN_TRUSTED_SCRIPT_DIR": "${user_config.trusted_script_directory}",
+        "INDESIGN_PANEL_HTTP_ENABLED": "${user_config.enable_local_panel}"
       }
     }
   },
   "user_config": {
+    "trusted_script_directory": {
+      "type": "directory",
+      "title": "Trusted JSX folder",
+      "description": "Optional. Only .jsx files in this folder can be listed or run by the trusted-script tool.",
+      "required": false
+    },
+    "enable_local_panel": {
+      "type": "boolean",
+      "title": "Enable the InDesign UXP panel API",
+      "description": "Opt in to a token-protected local panel API bound only to 127.0.0.1.",
+      "default": false,
+      "required": false
+    },
     "launch_indesign_if_needed": {
       "type": "boolean",
       "title": "Start InDesign when needed",

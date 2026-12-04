@@ -16,7 +16,7 @@ An unofficial, local Model Context Protocol (MCP) server for Adobe InDesign on W
 - Save the INDD document and optionally export a PDF in the same request.
 - Open an existing InDesign document, add text to the active document, save it, or export it to PDF.
 
-The server exposes a fixed set of document tools. It does not expose a general-purpose script runner.
+The server exposes fixed document tools and does not accept arbitrary inline code. An optional trusted-script tool can run a user-approved `.jsx` file from one explicitly configured folder.
 
 ## How it works
 
@@ -24,6 +24,7 @@ The server exposes a fixed set of document tools. It does not expose a general-p
 2. The AI client turns that brief into page measurements, colors, text, and element positions.
 3. The local MCP server validates the request and sends it to the InDesign desktop application through Windows COM automation.
 4. InDesign creates the document. The server saves an editable INDD file and can also export a PDF.
+5. An optional dockable UXP panel can show the active document and run an approved JSX through the local MCP API.
 
 Coordinates use points and are measured from each page's top-left corner. The server sets the document's measurement units and ruler origin before placing objects, so the layout does not depend on the user's ruler preferences.
 
@@ -54,6 +55,16 @@ Then add the local stdio server to your AI client's MCP settings and restart or 
 
 Set INDESIGN_LAUNCH_IF_NEEDED to true in the MCP server's environment if you want the bridge to activate InDesign through COM when it cannot find an active COM object. This can start InDesign when a tool is first called. Leave the setting out to connect only to an already active COM object.
 
+## Trusted JSX and the InDesign panel
+
+JSX execution is disabled unless `INDESIGN_TRUSTED_SCRIPT_DIR` points to a folder you have chosen. The MCP tool accepts only relative `.jsx` paths under that folder. It rejects absolute paths, traversal, and links that resolve outside the folder. The source is passed to InDesign with a fixed `$.evalFile` wrapper; a request cannot include inline JavaScript. The JSX tool never starts a new InDesign instance, even when `INDESIGN_LAUNCH_IF_NEEDED=true` is set for other tools.
+
+JSX is full InDesign code, not a sandbox. It can change documents, files, and preferences or show dialogs. Inspect a specific script and ask the user to approve that script before running it. The MCP tool requires explicit confirmation; the UXP panel also requires the user to check its approval box.
+
+The dockable UXP panel is optional and off by default. Set `INDESIGN_PANEL_HTTP_ENABLED=true` to opt in. It creates a random 256-bit bearer token in memory when the local API starts. The API listens only on `127.0.0.1:4318`; pairing requires a POST from the exact panel origin, and status, script listing, and execution require the paired bearer token. The panel keeps that token in JavaScript memory only. A port conflict or panel configuration error is logged and does not stop the stdio MCP server.
+
+The panel's UXP WebView and network permissions allow only `http://127.0.0.1:4318`; no remote service or `domains: "all"` permission is used. Load `uxp-panel/manifest.json` with UXP Developer Tool to develop or install the panel. See [Client setup](docs/client-setup.md) for configuration. The panel source has not been loaded into InDesign as part of this release work.
+
 ## Try it
 
 Ask your AI client for something like:
@@ -67,6 +78,7 @@ Choose an output folder you trust, then review the resulting INDD document in In
 | Tool | What it does |
 | --- | --- |
 | indesign_status | Reports the InDesign version and metadata for open documents. |
+| indesign_run_trusted_script | Runs a user-approved relative `.jsx` file under the configured trusted folder. |
 | indesign_create_layout | Creates a new layout, saves an INDD file, and optionally exports a PDF. |
 | indesign_open_document | Opens a document from a supplied Windows path. |
 | indesign_create_document | Creates a new, unsaved document. |
@@ -85,6 +97,8 @@ Choose an output folder you trust, then review the resulting INDD document in In
 ## Privacy and data flow
 
 - The MCP server communicates with the AI client over local stdio and with InDesign through local Windows COM automation. This repository contains no project-operated remote service or document-upload endpoint.
+- The optional UXP panel API is disabled by default, binds only to IPv4 loopback, and requires exact-origin pairing plus a bearer token for API data and script execution.
+- The trusted-script folder is disabled by default. Its scripts run with InDesign's full local permissions and are not sandboxed; review them before use.
 - The AI client and its provider still process prompts and tool results under their own policies. This project cannot change those policies.
 - indesign_status may return open document names, full local paths, and page counts. Other tools can open files or create and modify files at paths supplied in a request.
 - The server runs with the Windows permissions of the account that starts it. Use it only with files you intend the AI client to handle.

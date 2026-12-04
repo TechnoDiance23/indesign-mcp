@@ -4,6 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { startOptionalPanelHttpServer } from "./panel-http.js";
+import { resolveTrustedJsxPath } from "./trusted-script-path.js";
+import { VERSION } from "./version.js";
 import * as z from "zod/v4";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -105,15 +108,18 @@ async function outputFile(value, label) {
 
 let bridgeQueue = Promise.resolve();
 
-function callInDesign(script) {
-  const execution = bridgeQueue.then(() => runBridge(script), () => runBridge(script));
+function callInDesign(script, { connectExistingOnly = false } = {}) {
+  const execution = bridgeQueue.then(
+    () => runBridge(script, { connectExistingOnly }),
+    () => runBridge(script, { connectExistingOnly }),
+  );
   bridgeQueue = execution.then(() => undefined, () => undefined);
   return execution;
 }
 
-async function runBridge(script) {
+async function runBridge(script, { connectExistingOnly = false } = {}) {
   requireWindows();
-  const payload = Buffer.from(JSON.stringify({ script }), "utf8").toString("base64");
+  const payload = Buffer.from(JSON.stringify({ script, connectExistingOnly }), "utf8").toString("base64");
   if (payload.length > MAX_BRIDGE_PAYLOAD) {
     throw new Error("İstek çok büyük. Metni kısaltıp yeniden deneyin.");
   }
@@ -185,6 +191,30 @@ function documentStatusScript() {
     "}",
     "return {application:String(app.name), version:String(app.version), documentCount:app.documents.length, documents:docs};",
   ].join("\n"));
+}
+
+function activeDocumentStatusScript() {
+  return makeScript({}, [
+    "var activeDocument = null;",
+    "if (app.documents.length > 0) {",
+    "  var doc = app.activeDocument;",
+    "  activeDocument = {name:String(doc.name), saved:Boolean(doc.saved), pages:doc.pages.length};",
+    "}",
+    "return {application:String(app.name), version:String(app.version), documentCount:app.documents.length, activeDocument:activeDocument};",
+  ].join("\n"));
+}
+
+function trustedScriptExecutionScript(filePath, relativePath) {
+  return makeScript({ filePath, relativePath }, [
+    "var scriptFile = new File(args.filePath);",
+    "if (!scriptFile.exists) throw new Error('The trusted JSX file no longer exists.');",
+    "$.evalFile(scriptFile);",
+    "return {executed:true, scriptPath:args.relativePath};",
+  ].join("\n"));
+}
+
+async function runTrustedScript(filePath, relativePath) {
+  return callInDesign(trustedScriptExecutionScript(filePath, relativePath), { connectExistingOnly: true });
 }
 
 const hexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/).describe("Altı haneli RGB renk kodu, ör. #245B4A");
@@ -276,7 +306,7 @@ async function pathExists(filePath, label) {
   }
 }
 function createServer() {
-  const server = new McpServer({ name: "indesign-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "indesign-mcp", version: VERSION });
 
   register(server, "indesign_create_layout", {
     description: "Tek bir çağrıda en fazla 20 sayfalı tasarım oluşturur; renkli arka planlar, dikdörtgen/oval şekiller, biçimlendirilmiş metin ve yerel görseller ekler; yeni .indd dosyasına kaydeder ve isteğe bağlı PDF dışa aktarır.",
@@ -425,6 +455,19 @@ function createServer() {
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true },
   }, async () => callInDesign(documentStatusScript()));
+
+  register(server, "indesign_run_trusted_script", {
+    description: "Run one user-approved .jsx file beneath INDESIGN_TRUSTED_SCRIPT_DIR. Only relative paths are accepted. This executes trusted local InDesign code, which can change documents, files, and preferences; it never starts a new InDesign instance. Call only after the user explicitly approves the specific script.",
+    inputSchema: z.object({
+      script_path: z.string().trim().min(1).max(500).describe("Relative .jsx path beneath the configured trusted script folder; traversal and absolute paths are rejected."),
+      confirm: z.boolean().describe("Set true only after the user explicitly approves running this specific JSX file."),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  }, async args => {
+    if (args.confirm !== true) throw new Error("Explicit approval is required before running the selected JSX file.");
+    const filePath = await resolveTrustedJsxPath(process.env.INDESIGN_TRUSTED_SCRIPT_DIR, args.script_path);
+    return runTrustedScript(filePath, args.script_path.trim());
+  });
 
   register(server, "indesign_open_document", {
     description: "Verilen tam yoldaki InDesign belgesini açar. Belge InDesign oturumunda görünür hale gelir.",
@@ -577,4 +620,16 @@ function createServer() {
   return server;
 }
 
-await serveStdio(createServer);
+const panelHttpServer = await startOptionalPanelHttpServer({
+  getStatus: async () => callInDesign(activeDocumentStatusScript(), { connectExistingOnly: true }),
+  runScript: runTrustedScript,
+});
+if (panelHttpServer) console.error("[panel] Local InDesign panel API listening on 127.0.0.1:4318.");
+
+try {
+  await serveStdio(createServer);
+} finally {
+  if (panelHttpServer) {
+    await new Promise(resolve => panelHttpServer.close(resolve));
+  }
+}

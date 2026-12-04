@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InDesign MCP</title>
+    <link rel="stylesheet" href="./shell.css" />
+    <script src="./shell.js" defer></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="shell-header">
+        <span class="brand-mark" aria-hidden="true">ID</span>
+        <div>
+          <h1>InDesign MCP</h1>
+          <p>Yerel yayın araçları</p>
+        </div>
+      </header>
+      <section id="fallback" class="fallback is-visible" role="status" aria-live="polite">
+        <span class="connection-dot" aria-hidden="true"></span>
+        <h2>Yerel panel hizmeti bağlanıyor</h2>
+        <p>127.0.0.1 üzerindeki MCP panel API’sine bağlanılıyor.</p>
+        <button id="retryButton" type="button">Yeniden dene</button>
+      </section>
+      <webview id="panelView" src="http://127.0.0.1:4318/ui" title="InDesign MCP panel" aria-label="InDesign MCP panel"></webview>
+    </main>
+  </body>
+</html>

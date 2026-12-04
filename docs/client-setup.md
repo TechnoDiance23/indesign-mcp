@@ -10,6 +10,29 @@ Replace the example paths below with the real paths on your computer. Use an abs
 
 Set the working directory to the repository folder. The server scans registered InDesign ProgIDs automatically. Set INDESIGN_PROGID only if you need to pin a specific registered version.
 
+## Optional trusted JSX and UXP panel
+
+`INDESIGN_TRUSTED_SCRIPT_DIR` is unset by default, so the trusted JSX tool is unavailable until you explicitly configure a folder. Choose a folder containing only scripts you have reviewed. The tool accepts relative `.jsx` paths within that folder and rejects absolute paths, traversal, and links that resolve outside it. It runs the selected file with InDesign's full local permissions; it is not a sandbox.
+
+The InDesign UXP panel API is also off by default. To opt in, set `INDESIGN_PANEL_HTTP_ENABLED` to `true` in your MCP server environment. The server then binds only to `127.0.0.1:4318` and creates a random 256-bit token in memory. The UXP WebView pairs with a POST from its exact `http://127.0.0.1:4318` origin; it does not require copying a token into config. Status, script listing, and JSX execution require the bearer token, and execution also requires explicit panel approval. The API rejects other Host and Origin values. A port conflict logs a panel error and leaves the stdio MCP tools available.
+
+Example values are placeholders; replace the trusted folder only on your own machine:
+
+    INDESIGN_TRUSTED_SCRIPT_DIR=C:\\path\\to\\trusted-jsx
+    INDESIGN_PANEL_HTTP_ENABLED=true
+
+For Codex, add those keys to the existing `env` table only when opting in:
+
+    env = {
+      INDESIGN_LAUNCH_IF_NEEDED = "true",
+      INDESIGN_TRUSTED_SCRIPT_DIR = "C:\\path\\to\\trusted-jsx",
+      INDESIGN_PANEL_HTTP_ENABLED = "true"
+    }
+
+Load `uxp-panel/manifest.json` with UXP Developer Tool for development. To distribute the panel, use UXP Developer Tool's `.ccx` packaging flow; do not create a `.ccx` by renaming or zipping the source directory. Install the resulting package through Creative Cloud Desktop or UPIA. This repository's panel source has not been loaded into InDesign during this implementation.
+
+Adobe reference: [InDesign UXP manifest](https://developer.adobe.com/indesign/uxp/plugins/concepts/manifest/), [InDesign UXP plugins](https://developer.adobe.com/indesign/uxp/plugins/), [network permissions](https://developer.adobe.com/uxp/guides/how-to/recipes/network/), [WebView](https://developer.adobe.com/indesign/uxp/uxp/reference-js/Global%20Members/HTML%20Elements/HTMLWebViewElement/), and [plugin installation](https://developer.adobe.com/uxp/guides/how-to/distribution/install/).
+
 ## Codex
 
 Add this to Codex config.toml:

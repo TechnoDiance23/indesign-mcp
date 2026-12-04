@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { PANEL_HTTP_HOST, PANEL_HTTP_PORT } from "../src/panel-http.js";
+
+const rootUrl = new URL("../", import.meta.url);
+const readJson = async relative => JSON.parse(await readFile(new URL(relative, rootUrl), "utf8"));
+
+test("all package metadata agrees on v0.2.0", async () => {
+  const [pkg, lock, manifest, uxpManifest, versionSource] = await Promise.all([
+    readJson("package.json"),
+    readJson("package-lock.json"),
+    readJson("manifest.json"),
+    readJson("uxp-panel/manifest.json"),
+    readFile(new URL("../src/version.js", import.meta.url), "utf8"),
+  ]);
+  assert.equal(pkg.version, "0.2.0");
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[""].version, pkg.version);
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(uxpManifest.version, pkg.version);
+  assert.match(versionSource, /VERSION = "0\.2\.0"/u);
+});
+
+test("UXP manifest scopes host and localhost permissions to InDesign", async () => {
+  const manifest = await readJson("uxp-panel/manifest.json");
+  assert.equal(manifest.manifestVersion, 5);
+  assert.equal(manifest.host.app, "ID");
+  assert.equal(manifest.host.minVersion, "18.5.0");
+  assert.deepEqual(manifest.requiredPermissions.network.domains, ["http://127.0.0.1:4318"]);
+  assert.deepEqual(manifest.requiredPermissions.webview.domains, ["http://127.0.0.1:4318"]);
+  assert.equal(manifest.requiredPermissions.webview.allow, "yes");
+  assert.equal(manifest.requiredPermissions.webview.enableMessageBridge, "no");
+  assert.ok(!JSON.stringify(manifest.requiredPermissions).includes('"all"'));
+  assert.equal(PANEL_HTTP_HOST, "127.0.0.1");
+  assert.equal(PANEL_HTTP_PORT, 4318);
+});
+
+test("release includes English and Turkish setup and bilingual changelog", async () => {
+  const [english, turkish, changelog] = await Promise.all([
+    readFile(new URL("../docs/client-setup.md", import.meta.url), "utf8"),
+    readFile(new URL("../docs/client-setup.tr.md", import.meta.url), "utf8"),
+    readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8"),
+  ]);
+  assert.match(english, /UXP Developer Tool/u);
+  assert.match(turkish, /UXP Developer Tool/u);
+  assert.match(changelog, /0\.2\.0/u);
+  assert.match(changelog, /Türkçe/u);
+});

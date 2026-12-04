@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InDesign MCP</title>
+    <link rel="stylesheet" href="/panel.css" />
+    <script src="/panel.js" defer></script>
+  </head>
+  <body>
+    <main class="panel">
+      <header class="panel-header">
+        <div>
+          <p class="eyebrow">YEREL MCP ARACI</p>
+          <h1>Belge ve betikler</h1>
+        </div>
+        <button id="refreshButton" class="quiet-button" type="button" aria-label="Durumu yenile">Yenile</button>
+      </header>
+
+      <section class="status-strip" aria-live="polite">
+        <span id="statusDot" class="dot" aria-hidden="true"></span>
+        <span id="connectionStatus">MCP bağlantısı bekleniyor</span>
+      </section>
+
+      <section class="section-block" aria-labelledby="documentHeading">
+        <div class="section-heading">
+          <h2 id="documentHeading">Etkin belge</h2>
+          <span id="documentCount" class="meta-label">—</span>
+        </div>
+        <div id="documentCard" class="document-card">
+          <p class="empty-copy">Bağlandıktan sonra açık belge bilgisi görünür.</p>
+        </div>
+      </section>
+
+      <section class="section-block script-block" aria-labelledby="scriptsHeading">
+        <div class="section-heading">
+          <h2 id="scriptsHeading">Güvenilen JSX</h2>
+          <span id="scriptCount" class="meta-label">—</span>
+        </div>
+        <label for="scriptSelect">Çalıştırılacak dosya</label>
+        <select id="scriptSelect" disabled>
+          <option value="">Önce MCP’ye bağlanın</option>
+        </select>
+        <div id="scriptsMessage" class="empty-copy" aria-live="polite">Yalnız izin verilen klasördeki .jsx dosyaları listelenir.</div>
+        <label class="approval-row" for="approvalCheck">
+          <input id="approvalCheck" type="checkbox" disabled />
+          <span>Seçili betiği inceledim ve şimdi çalıştırılmasını onaylıyorum.</span>
+        </label>
+        <button id="runButton" class="primary-button" type="button" disabled>Seçili betiği çalıştır</button>
+        <div id="runStatus" class="run-status" role="status" aria-live="polite"></div>
+        <p class="warning-copy">JSX tam InDesign kodu çalıştırır; belge, dosya ve tercihlerde değişiklik yapabilir veya diyalog açabilir. Yalnız incelediğiniz dosyaları çalıştırın.</p>
+      </section>
+      <footer class="panel-footer">127.0.0.1 · Harici servis kullanılmaz</footer>
+    </main>
+  </body>
+</html>

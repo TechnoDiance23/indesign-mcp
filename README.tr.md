@@ -16,7 +16,7 @@ Windows'ta Adobe InDesign için çalışan, resmî olmayan yerel bir Model Conte
 - INDD belgesini kaydeder ve aynı istekte isteğe bağlı PDF çıktısı alır.
 - Mevcut bir InDesign belgesini açar; etkin belgeye metin ekler, kaydeder veya PDF'ye aktarır.
 
-Sunucu, kapsamı belirli bir araç kümesi sunar. İçinden istenen kodu çalıştıran genel amaçlı bir betik aracı içermez.
+Sunucu sabit belge araçları sunar ve istek içindeki rastgele kodu çalıştırmaz. İsteğe bağlı güvenilen-betik aracı, kullanıcının onayladığı `.jsx` dosyasını açıkça seçilmiş tek bir klasörden çalıştırabilir.
 
 ## Nasıl çalışır?
 
@@ -24,6 +24,7 @@ Sunucu, kapsamı belirli bir araç kümesi sunar. İçinden istenen kodu çalı�
 2. İstemci isteği sayfa ölçülerine, renklere, metinlere ve öğe konumlarına dönüştürür.
 3. Yerel MCP sunucusu isteği doğrular ve Windows COM otomasyonu üzerinden masaüstü InDesign'a iletir.
 4. InDesign belgeyi oluşturur. Sunucu düzenlenebilir bir INDD dosyası kaydeder ve istenirse PDF dışa aktarır.
+5. İsteğe bağlı dock edilebilir UXP paneli etkin belgeyi gösterir ve yerel MCP API'si üzerinden onaylı JSX'yi çalıştırır.
 
 Koordinatlar punto cinsindendir ve her sayfanın sol üst köşesinden ölçülür. Sunucu nesneleri yerleştirmeden önce belge ölçü birimlerini ve cetvel başlangıcını ayarlar; böylece düzen, kullanıcının cetvel tercihlerine bağlı kalmaz.
 
@@ -54,6 +55,16 @@ Ardından yerel stdio sunucusunu kullandığın yapay zekâ istemcisinin MCP aya
 
 COM üzerinden etkin InDesign nesnesi bulunamazsa köprünün InDesign'ı başlatmasını istiyorsan MCP sunucusunun ortamında INDESIGN_LAUNCH_IF_NEEDED değerini true yap. Bu ayar, ilk araç çağrısında InDesign'ı açabilir. Yalnızca zaten etkin olan bir COM nesnesine bağlanmak için ayarı ekleme.
 
+## Güvenilen JSX ve InDesign paneli
+
+`INDESIGN_TRUSTED_SCRIPT_DIR` açıkça seçtiğin bir klasöre ayarlanmadıkça JSX çalıştırma kapalıdır. MCP aracı yalnız bu klasör altındaki göreli `.jsx` yollarını kabul eder; mutlak yolları, dizin geçişini ve klasör dışına çözülen bağlantıları reddeder. Betik InDesign'a sabit `$.evalFile` sarmalayıcısıyla iletilir; MCP isteği satır içi JavaScript içeremez. JSX aracı, diğer araçlar için `INDESIGN_LAUNCH_IF_NEEDED=true` olsa bile yeni InDesign örneği başlatmaz.
+
+JSX tam InDesign kodudur; sandbox değildir. Belgeleri, dosyaları veya tercihleri değiştirebilir ve diyalog açabilir. Belirli bir dosyayı çalıştırmadan önce inceleyin ve kullanıcıdan o betiğe açık onay alın. MCP aracı ayrıca onay alanı ister; UXP panelindeki onay kutusu da işaretlenmelidir.
+
+Dock edilebilir UXP paneli isteğe bağlıdır ve varsayılan olarak kapalıdır. Açmak için `INDESIGN_PANEL_HTTP_ENABLED=true` ayarla. Yerel API başlarken bellekte rastgele 256 bit bearer token üretir. API yalnız `127.0.0.1:4318` üzerinde dinler; eşleştirme tam panel kaynağından POST ister, durum/betik listesi/çalıştırma çağrıları geçici bearer token gerektirir. Panel token'ı yalnız JavaScript belleğinde tutar. Port çakışması veya panel ayar hatası kayda alınır; stdio MCP sunucusu çalışmaya devam eder.
+
+Panelin UXP WebView ve ağ izinleri yalnız `http://127.0.0.1:4318` adresini kapsar; uzak servis veya `domains: "all"` izni yoktur. Geliştirmek ya da yüklemek için `uxp-panel/manifest.json` dosyasını UXP Developer Tool ile açın. Ayrıntılar için [Türkçe istemci kurulumuna](docs/client-setup.tr.md) bakın. Bu sürüm çalışmasında panel InDesign'a yüklenmedi.
+
 ## İlk deneme
 
 Yapay zekâ istemcine şu isteğe benzer bir şey yaz:
@@ -67,6 +78,7 @@ Güvendiğin bir çıktı klasörü seç ve oluşturulan INDD belgesini InDesign
 | Araç | Görevi |
 | --- | --- |
 | indesign_status | InDesign sürümünü ve açık belgelerin temel metaverisini döndürür. |
+| indesign_run_trusted_script | Yapılandırılmış güvenilen klasördeki, kullanıcı onaylı göreli `.jsx` dosyasını çalıştırır. |
 | indesign_create_layout | Yeni bir düzen kurar, INDD kaydeder ve istenirse PDF dışa aktarır. |
 | indesign_open_document | Belirtilen Windows yolundaki belgeyi açar. |
 | indesign_create_document | Yeni ve henüz kaydedilmemiş belge oluşturur. |
@@ -85,6 +97,8 @@ Güvendiğin bir çıktı klasörü seç ve oluşturulan INDD belgesini InDesign
 ## Gizlilik ve veri akışı
 
 - MCP sunucusu yapay zekâ istemcisiyle yerel stdio, InDesign'la yerel Windows COM üzerinden haberleşir. Bu repoda proje tarafından işletilen uzak bir hizmet veya belge yükleme uç noktası yoktur.
+- İsteğe bağlı UXP panel API'si varsayılan olarak kapalıdır; yalnız IPv4 loopback üzerinde dinler ve API verisi/çalıştırma için tam-kaynak eşleştirmesi ile bearer token ister.
+- Güvenilen betik klasörü varsayılan olarak kapalıdır. Betikler InDesign'ın tüm yerel izinleriyle çalışır ve sandbox değildir; kullanmadan önce inceleyin.
 - Yapay zekâ istemcisi ve bağlı olduğu sağlayıcı, istemleri ve araç sonuçlarını kendi gizlilik politikalarına göre işler. Bu proje o politikaları değiştiremez.
 - indesign_status açık belgelerin adlarını, tam yerel yollarını ve sayfa sayılarını döndürebilir. Diğer araçlar istekle verilen yolları açabilir veya bu konumlarda dosya oluşturup değiştirebilir.
 - Sunucu, onu başlatan Windows hesabının izinleriyle çalışır. Yalnızca yapay zekâ istemcisinin işlemesini istediğin dosyalarla kullan.

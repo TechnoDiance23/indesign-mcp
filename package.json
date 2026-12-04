@@ -1,6 +1,6 @@
 {
   "name": "indesign-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial local MCP server for Adobe InDesign on Windows",
   "license": "MIT",
   "repository": {
@@ -13,7 +13,7 @@
   },
   "type": "module",
   "engines": { "node": ">=20" },
-  "scripts": { "start": "node src/index.js" },
+  "scripts": { "start": "node src/index.js", "test": "node --test" },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
     "zod": "4.6.7"

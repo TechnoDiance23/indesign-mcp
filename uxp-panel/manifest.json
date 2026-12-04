@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 5,
+  "id": "org.overline.indesign-mcp.panel",
+  "name": "InDesign MCP",
+  "version": "0.2.0",
+  "main": "index.html",
+  "host": {
+    "app": "ID",
+    "minVersion": "18.5.0"
+  },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "indesignMcpPanel",
+      "label": { "default": "InDesign MCP" },
+      "description": { "default": "Inspect the active document and run an approved JSX from the trusted folder." },
+      "minimumSize": { "width": 260, "height": 360 },
+      "preferredDockedSize": { "width": 320, "height": 560 },
+      "preferredFloatingSize": { "width": 400, "height": 620 }
+    }
+  ],
+  "requiredPermissions": {
+    "network": {
+      "domains": ["http://127.0.0.1:4318"]
+    },
+    "webview": {
+      "allow": "yes",
+      "domains": ["http://127.0.0.1:4318"],
+      "enableMessageBridge": "no"
+    }
+  }
+}

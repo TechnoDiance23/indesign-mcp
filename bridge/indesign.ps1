@@ -35,7 +35,8 @@ try {
     }
   }
 
-  if (-not $app -and $env:INDESIGN_LAUNCH_IF_NEEDED -eq "true") {
+  $connectExistingOnly = $payload.connectExistingOnly -eq $true
+  if (-not $app -and -not $connectExistingOnly -and $env:INDESIGN_LAUNCH_IF_NEEDED -eq "true") {
     foreach ($progId in $candidates) {
       try {
         $app = New-Object -ComObject $progId -ErrorAction Stop
@@ -47,6 +48,9 @@ try {
   }
 
   if (-not $app) {
+    if ($connectExistingOnly) {
+      throw "Etkin InDesign COM oturumu bulunamadı. Bu çağrı yeni bir InDesign örneği başlatmaz."
+    }
     if ($requestedProgId) {
       throw "InDesign COM oturumuna '$requestedProgId' üzerinden bağlanılamadı. InDesign'ı açın, INDESIGN_PROGID değerini kontrol edin veya INDESIGN_LAUNCH_IF_NEEDED=true ayarını etkinleştirin."
     }
