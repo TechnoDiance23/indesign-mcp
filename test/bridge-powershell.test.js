@@ -29,7 +29,14 @@ function runBridge(powershell, { stdin, argument }) {
 const encode = value => Buffer.from(JSON.stringify(value), "utf8").toString("base64");
 
 if (available.length === 0) {
-  test("PowerShell bridge transport", { skip: "PowerShell is not installed" }, () => {});
+  // CI sets REQUIRE_POWERSHELL_TESTS so a missing shell fails instead of silently skipping.
+  if (process.env.REQUIRE_POWERSHELL_TESTS === "true") {
+    test("PowerShell bridge transport", () => {
+      assert.fail(`REQUIRE_POWERSHELL_TESTS is set but none of ${candidates.join(", ")} could be started.`);
+    });
+  } else {
+    test("PowerShell bridge transport", { skip: "PowerShell is not installed" }, () => {});
+  }
 }
 
 for (const powershell of available) {

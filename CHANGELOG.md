@@ -1,47 +1,81 @@
 # Changelog
 
-## Unreleased
+All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release also has a short Turkish summary (Türkçe özet).
 
-### English
+## [Unreleased]
 
-- Added opt-in UXP MCP tools for bridge status, document/page/text-frame inspection and link health, capped frame text reads, whole-frame text replacement, text-frame creation, and paragraph-style listing/application. These use fixed allowlisted actions and require the loaded UXP panel; they do not use COM or launch InDesign.
-- Added an optional per-call UXP wait timeout; write timeouts warn that the panel may still have completed the action and should be inspected before retrying.
-- Documented UXP runtime limits and InDesign's unnormalized ruler-zero coordinate behavior in English and Turkish.
+## [0.3.1] - 2026-12-13
 
-### Türkçe
+Bug-fix release. It also ships the UXP document tools that were developed after 0.3.0 and had not been released yet.
 
-- Köprü durumu, belge/sayfa/metin çerçevesi incelemesi ve bağlantı sağlığı, sınırlandırılmış çerçeve metni okuma, çerçevenin tüm metnini değiştirme, metin çerçevesi oluşturma ve paragraf stili listeleme/uygulama için isteğe bağlı UXP MCP araçları eklendi. Sabit izin listesindeki işlemleri kullanır, yüklenmiş UXP panelini gerektirir; COM kullanmaz veya InDesign'ı başlatmaz.
-- Araç çağrısı başına isteğe bağlı UXP bekleme zaman aşımı eklendi; yazma zaman aşımında işlemin panelde tamamlanmış olabileceği ve yeniden denemeden önce belgenin incelenmesi gerektiği bildirilir.
-- UXP çalışma zamanı sınırları ve normalize edilmeyen cetvel-sıfır koordinat davranışı İngilizce ve Türkçe belgelendi.
+### Added
 
-## 0.3.0 — 2026-12-04
+- Opt-in UXP MCP tools for bridge status, document/page/text-frame inspection and link health, capped frame text reads, whole-frame text replacement, text-frame creation, and paragraph-style listing and application. They use fixed allowlisted actions and require the loaded UXP panel; they do not use COM or launch InDesign.
+- An optional per-call UXP wait timeout (`timeout_ms`); write timeouts warn that the panel may still have completed the action.
+- `INDESIGN_BRIDGE_TIMEOUT_MS` (default 10 minutes) for COM calls.
+- `install.cmd`, an English counterpart of the Turkish `Kurulum.cmd` install helper.
+- Automated tests: a simulation of the full UXP path (queue, panel HTTP API, unmodified `panel.js` and `shell.js`, simulated message bridge, mock InDesign DOM), COM bridge timeout and cancellation tests, UXP queue unit tests, and PowerShell transport tests against every available shell. None of these replace testing in a real InDesign host.
+- A `windows-latest` CI job, Dependabot configuration, a Contributor Covenant 2.1 Code of Conduct, and project brand assets in `docs/brand/` (not covered by the MIT License).
 
-### English
+### Fixed
 
-- Added npm and MCP Registry package metadata and automated MCPB validation and release packaging.
+- COM payloads are sent to the PowerShell bridge over standard input instead of the command line. Before, schema-valid requests above about 24,000 encoded characters were rejected by the Windows command-line length limit.
+- The UXP panel WebView script (`panel.js`) contained a syntax error, so the panel could not pair, poll, or run scripts and every `indesign_uxp_*` tool was unusable. This affected only unreleased code after 0.3.0.
+- A COM call that never returned (for example while InDesign shows a modal dialog) blocked every later COM tool until restart. Hung bridge processes are now stopped after `INDESIGN_BRIDGE_TIMEOUT_MS`.
+- Requests cancelled by the MCP client could still run later: queued COM calls are now skipped and queued UXP commands are withdrawn before the panel receives them.
+- A read error while serving a panel asset could terminate the whole MCP server through an unhandled stream error; the panel API now answers 503 or 500 instead.
+- One unreadable subfolder in `INDESIGN_TRUSTED_SCRIPT_DIR` hid every other trusted script from the panel listing.
+- Error messages for missing output folders contained Turkish labels.
+
+### Changed
+
+- The UXP panel user interface, server messages, and source comments are now in English.
+- The client setup guide was rewritten against current vendor documentation (Claude Desktop, Claude Code, OpenAI Codex, ChatGPT) and corrected: the Claude Code example placed the server name directly after `--env`, and the Codex example used a multi-line inline TOML table, which is invalid TOML 1.0.
+- Release metadata checks moved to `scripts/check-release-metadata.mjs` (`npm run check:metadata`) and now also require a changelog entry for the release.
+
+### Türkçe özet
+
+- Eklendi: İsteğe bağlı UXP belge araçları, UXP çağrıları için `timeout_ms`, COM çağrıları için `INDESIGN_BRIDGE_TIMEOUT_MS`, İngilizce `install.cmd`, tam UXP yolunu ve COM köprüsünü simüle eden otomatik testler, Windows CI işi, Dependabot, Davranış Kuralları ve `docs/brand/` altındaki marka dosyaları (MIT lisansı kapsamında değildir).
+- Düzeltildi: COM verisi artık komut satırı yerine standart giriş üzerinden gönderilir; `panel.js` sözdizimi hatası giderildi; dönmeyen COM çağrıları artık sonraki çağrıları sonsuza dek engellemez; istemcinin iptal ettiği istekler sonradan çalışmaz; panel dosyası okuma hatası sunucuyu kapatmaz; okunamayan bir alt klasör diğer güvenilen betikleri gizlemez; hata mesajlarındaki Türkçe etiketler İngilizceye çevrildi.
+- Değişti: UXP paneli ve sunucu mesajları İngilizce oldu; istemci kurulum kılavuzu güncel resmî belgelere göre yeniden yazıldı.
+
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- npm and MCP Registry package metadata and automated MCPB validation and release packaging.
+- CI coverage for Node.js 22, 24, and 26.
+
+### Changed
+
 - The optional panel API now closes with the stdio connection, including EOF and termination signals.
-- Raised the minimum supported Node.js version to 22 and added CI coverage for Node 22, 24, and 26.
+- The minimum supported Node.js version is now 22.
 
-### Türkçe
+### Türkçe özet
 
 - npm ve MCP Registry paket bilgileri ile otomatik MCPB doğrulama ve sürüm paketi oluşturma eklendi.
 - İsteğe bağlı panel API'si, EOF ve sonlandırma sinyalleri dahil, stdio bağlantısıyla birlikte kapanır.
 - Desteklenen en düşük Node.js sürümü 22'ye yükseltildi; CI, Node 22, 24 ve 26 sürümlerini kapsar.
 
-## 0.2.0 — 2026-12-04
+## [0.2.0] - 2026-12-04
 
-### English
+### Added
 
-- Added an optional trusted-folder JSX tool. It accepts relative `.jsx` paths only, resolves canonical paths, rejects traversal and outside symlinks, requires explicit approval, and never starts a new InDesign instance.
-- Added an opt-in UXP panel with active-document status and a local script picker.
-- Added a loopback-only HTTP API with exact Host/Origin validation, same-origin pairing, an in-memory 256-bit bearer token, and a confirmation gate for script execution. The existing stdio MCP tools remain available if the optional panel API cannot start.
-- Added English and Turkish setup and security guidance for trusted scripts, the UXP manifest, local network permissions, and panel installation.
+- An optional trusted-folder JSX tool. It accepts relative `.jsx` paths only, resolves canonical paths, rejects traversal and outside symlinks, requires explicit approval, and never starts a new InDesign instance.
+- An opt-in UXP panel with active-document status and a local script picker.
+- A loopback-only HTTP API with exact Host/Origin validation, same-origin pairing, an in-memory 256-bit bearer token, and a confirmation gate for script execution. The stdio MCP tools remain available if the optional panel API cannot start.
+- English and Turkish setup and security guidance for trusted scripts, the UXP manifest, local network permissions, and panel installation.
 
-### Türkçe
+The panel was not loaded into InDesign during this release work.
+
+### Türkçe özet
 
 - Yalnızca açıkça yapılandırılmış klasördeki göreli `.jsx` yollarını kabul eden güvenilen-betik aracı eklendi. Kanonik yol kontrolü, dizin geçişi ve dış bağlantı reddi, açık onay ve yeni InDesign örneği başlatmama davranışı var.
 - Etkin belge durumunu ve yerel betik seçiciyi gösteren isteğe bağlı UXP paneli eklendi.
-- Tam Host/Origin kontrolü, aynı-kaynak eşleştirmesi, bellekte 256 bit bearer token ve çalıştırma onayı kullanan loopback HTTP API'si eklendi. İsteğe bağlı panel API'si başlayamazsa stdio MCP araçları kullanılabilir kalır.
-- Güvenilen betikler, UXP manifesti, yerel ağ izinleri ve panel kurulumu için İngilizce ve Türkçe kurulum/güvenlik belgeleri eklendi.
+- Tam Host/Origin kontrolü, aynı-kaynak eşleştirmesi, bellekte 256 bit bearer token ve çalıştırma onayı kullanan loopback HTTP API'si eklendi.
+- Güvenilen betikler, UXP manifesti, yerel ağ izinleri ve panel kurulumu için İngilizce ve Türkçe belgeler eklendi.
 
-The panel has not been loaded into InDesign during this release work. Package and host loading should be verified with Adobe UXP Developer Tool before distribution.
+[Unreleased]: https://github.com/TechnoDiance23/indesign-mcp/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/TechnoDiance23/indesign-mcp/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/TechnoDiance23/indesign-mcp/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/TechnoDiance23/indesign-mcp/releases/tag/v0.2.0

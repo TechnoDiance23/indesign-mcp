@@ -8,3 +8,10 @@ Kurulum.cmd
 README*.md
 SECURITY.md
 *.mcpb
+# Explicit for clarity: brand assets are not MIT-licensed and are never bundled.
+docs/brand/
+test/
+install.cmd
+CODE_OF_CONDUCT.md
+.gitattributes
+scripts/
