@@ -150,6 +150,19 @@ test("layout with PDF export and validation errors", { skip }, async () => {
     output_indd: "C:\\out\\img.indd",
   });
   assert.match(missingImage.text, /Image was not found/);
+
+  const missingFolder = await callTool("indesign_create_layout", {
+    pages: [{ elements: [] }], output_indd: "C:\\missing\\new.indd", output_pdf: "C:\\out\\new.pdf",
+  });
+  assert.equal(missingFolder.isError, true);
+  assert.match(missingFolder.text, /The folder for the INDD path was not found/);
+  const missingPdfFolder = await callTool("indesign_create_layout", {
+    pages: [{ elements: [] }], output_indd: "C:\\out\\new.indd", output_pdf: "C:\\missing\\new.pdf",
+  });
+  assert.match(missingPdfFolder.text, /The folder for the PDF path was not found/);
+  for (const message of [missingFolder.text, missingPdfFolder.text]) {
+    assert.doesNotMatch(message, /yolu/u, "error messages must be English");
+  }
 });
 
 test("save and export reject relative paths and wrong extensions", { skip }, async () => {

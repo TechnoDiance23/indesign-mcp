@@ -1,5 +1,7 @@
-// Exercises bridge/indesign.ps1 with a real PowerShell when one is available.
-// On non-Windows hosts there is no COM, so these tests only cover payload
+// Exercises bridge/indesign.ps1 with every real PowerShell that is available:
+// pwsh (PowerShell 7, preinstalled on GitHub's Ubuntu and Windows runners) and,
+// on Windows, powershell.exe (Windows PowerShell 5.1, which the server uses by
+// default). There is no InDesign on CI, so these tests only cover payload
 // transport (stdin and the legacy -PayloadBase64 argument) and error encoding.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -7,12 +9,16 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const bridge = fileURLToPath(new URL("../bridge/indesign.ps1", import.meta.url));
-const candidates = [process.env.POWERSHELL_TEST_EXE, "pwsh", process.platform === "win32" ? "powershell.exe" : null].filter(Boolean);
-const powershell = candidates.find(exe => spawnSync(exe, ["-NoProfile", "-Command", "exit 0"]).status === 0);
-const skip = powershell ? false : "PowerShell is not installed";
+const candidates = [...new Set([
+  process.env.POWERSHELL_TEST_EXE,
+  "pwsh",
+  process.platform === "win32" ? "powershell.exe" : null,
+].filter(Boolean))];
+const available = candidates.filter(exe => spawnSync(exe, ["-NoProfile", "-Command", "exit 0"]).status === 0);
 
-function runBridge({ stdin, argument }) {
-  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", bridge];
+function runBridge(powershell, { stdin, argument }) {
+  // Same switches as src/index.js uses in production.
+  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", bridge];
   if (argument !== undefined) args.push("-PayloadBase64", argument);
   const result = spawnSync(powershell, args, { input: stdin ?? "", encoding: "utf8" });
   const line = result.stdout.trim();
@@ -22,18 +28,30 @@ function runBridge({ stdin, argument }) {
 
 const encode = value => Buffer.from(JSON.stringify(value), "utf8").toString("base64");
 
-test("an empty stdin payload is rejected with an encoded error", { skip }, () => {
-  const { status, message } = runBridge({ stdin: "" });
-  assert.equal(status, 1);
-  assert.match(message, /did not receive a payload/);
-});
+if (available.length === 0) {
+  test("PowerShell bridge transport", { skip: "PowerShell is not installed" }, () => {});
+}
 
-test("a stdin payload without a script is decoded and rejected", { skip }, () => {
-  const { message } = runBridge({ stdin: encode({ connectExistingOnly: true }) + "\n" });
-  assert.match(message, /did not receive a valid script/);
-});
+for (const powershell of available) {
+  test(`${powershell}: an empty stdin payload is rejected with an encoded error`, () => {
+    const { status, message } = runBridge(powershell, { stdin: "" });
+    assert.equal(status, 1);
+    assert.match(message, /did not receive a payload/);
+  });
 
-test("the legacy -PayloadBase64 argument is still accepted", { skip }, () => {
-  const { message } = runBridge({ argument: encode({ connectExistingOnly: true }) });
-  assert.match(message, /did not receive a valid script/);
-});
+  test(`${powershell}: a stdin payload without a script is decoded and rejected`, () => {
+    const { message } = runBridge(powershell, { stdin: encode({ connectExistingOnly: true }) + "\n" });
+    assert.match(message, /did not receive a valid script/);
+  });
+
+  test(`${powershell}: a large non-ASCII stdin payload is decoded intact`, () => {
+    // Larger than the 32,767-character Windows command-line limit.
+    const { message } = runBridge(powershell, { stdin: encode({ connectExistingOnly: true, note: "ğüşİ€".repeat(8000) }) + "\n" });
+    assert.match(message, /did not receive a valid script/);
+  });
+
+  test(`${powershell}: the legacy -PayloadBase64 argument is still accepted`, () => {
+    const { message } = runBridge(powershell, { argument: encode({ connectExistingOnly: true }) });
+    assert.match(message, /did not receive a valid script/);
+  });
+}

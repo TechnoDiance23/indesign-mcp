@@ -9,7 +9,16 @@ const fs = require('node:fs');
 const i = process.argv.indexOf('-PayloadBase64');
 const raw = i >= 0 ? process.argv[i + 1] : fs.readFileSync(0, 'ascii').trim();
 const payload = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
-fs.appendFileSync(process.env.FAKE_LOG || require('node:os').devNull, JSON.stringify({len: raw.length, argv: process.argv.length}) + '\n');
+fs.appendFileSync(process.env.FAKE_LOG || require('node:os').devNull,
+  JSON.stringify({ pid: process.pid, len: raw.length, argv: process.argv.length, tail: payload.script.slice(-200) }) + '\n');
+// FAKE_HANG_FILE simulates a COM call that never returns (for example InDesign
+// waiting on a modal dialog): the first invocation that finds the marker file
+// deletes it and then never exits on its own.
+if (process.env.FAKE_HANG_FILE && fs.existsSync(process.env.FAKE_HANG_FILE)) {
+  fs.rmSync(process.env.FAKE_HANG_FILE);
+  setInterval(() => {}, 60_000);
+  return;
+}
 const counts = {};
 function mock(name) {
   const fn = function () {};

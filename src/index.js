@@ -18,6 +18,12 @@ const POWERSHELL = process.env.POWERSHELL_EXE || "powershell.exe";
 // no longer bound by the 32,767-character Windows command-line limit. This cap
 // only guards against runaway requests.
 const MAX_BRIDGE_PAYLOAD = 4 * 1024 * 1024;
+// A COM call that never returns (for example because InDesign shows a modal
+// dialog) would otherwise block every later COM tool call, because calls are
+// serialized. The default leaves ample room for large layouts and PDF export.
+const DEFAULT_BRIDGE_TIMEOUT_MS = 10 * 60_000;
+const MIN_BRIDGE_TIMEOUT_MS = 1_000;
+const MAX_BRIDGE_TIMEOUT_MS = 60 * 60_000;
 const WINDOWS = process.platform === "win32";
 const uxpBridgeQueue = createUxpBridgeQueue();
 let panelHttpServer = null;
@@ -108,18 +114,35 @@ async function outputFile(value, label) {
     const info = await stat(path.win32.dirname(normalized));
     if (!info.isDirectory()) throw new Error();
   } catch {
-    throw new Error(label + " target folder was not found: " + path.win32.dirname(normalized));
+    throw new Error("The folder for the " + label + " was not found: " + path.win32.dirname(normalized));
   }
   return normalized;
 }
 
+/** Read INDESIGN_BRIDGE_TIMEOUT_MS, falling back to the default for unset or invalid values. */
+function bridgeTimeoutMs(value = process.env.INDESIGN_BRIDGE_TIMEOUT_MS) {
+  if (value === undefined || String(value).trim() === "") return DEFAULT_BRIDGE_TIMEOUT_MS;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < MIN_BRIDGE_TIMEOUT_MS || parsed > MAX_BRIDGE_TIMEOUT_MS) {
+    return DEFAULT_BRIDGE_TIMEOUT_MS;
+  }
+  return parsed;
+}
+
+function cancelledError() {
+  return new Error("The request was cancelled before InDesign started processing it; nothing was sent to InDesign.");
+}
+
 let bridgeQueue = Promise.resolve();
 
-function callInDesign(script, { connectExistingOnly = false } = {}) {
-  const execution = bridgeQueue.then(
-    () => runBridge(script, { connectExistingOnly }),
-    () => runBridge(script, { connectExistingOnly }),
-  );
+function callInDesign(script, { connectExistingOnly = false, signal } = {}) {
+  const start = () => {
+    // A request cancelled by the MCP client while it waited for an earlier
+    // COM call must not run later.
+    if (signal?.aborted) throw cancelledError();
+    return runBridge(script, { connectExistingOnly });
+  };
+  const execution = bridgeQueue.then(start, start);
   bridgeQueue = execution.then(() => undefined, () => undefined);
   return execution;
 }
@@ -136,7 +159,7 @@ function uxpPanelReadyState() {
   };
 }
 
-async function callUxp(action, input, { timeoutMs = DEFAULT_UXP_COMMAND_TIMEOUT_MS, mutating = false } = {}) {
+async function callUxp(action, input, { timeoutMs = DEFAULT_UXP_COMMAND_TIMEOUT_MS, mutating = false, signal } = {}) {
   const state = uxpPanelReadyState();
   if (!state.apiEnabled) {
     throw new Error("UXP tools are disabled. Set INDESIGN_PANEL_HTTP_ENABLED=true and restart the MCP server.");
@@ -148,7 +171,9 @@ async function callUxp(action, input, { timeoutMs = DEFAULT_UXP_COMMAND_TIMEOUT_
     throw new Error("The UXP panel is not connected. Load the InDesign MCP panel in InDesign, then retry.");
   }
   try {
-    return await uxpBridgeQueue.enqueueAndWait(action, input, { timeoutMs });
+    // Passing the MCP request's abort signal removes a cancelled command from
+    // the queue before the panel can pick it up.
+    return await uxpBridgeQueue.enqueueAndWait(action, input, { timeoutMs, signal });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (mutating && message.startsWith("UXP command timed out after ")) {
@@ -191,9 +216,11 @@ async function runBridge(script, { connectExistingOnly = false } = {}) {
     throw new Error("The request is too large. Shorten the text and try again.");
   }
 
+  const timeoutMs = bridgeTimeoutMs();
   return await new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
     const child = spawn(
       POWERSHELL,
       [
@@ -208,14 +235,30 @@ async function runBridge(script, { connectExistingOnly = false } = {}) {
       ],
       { cwd: ROOT, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
     );
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
     child.stdin.on("error", () => {});
     child.stdin.end(payload + "\n", "ascii");
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", chunk => { stdout += chunk; });
     child.stderr.on("data", chunk => { stderr += chunk; });
-    child.on("error", error => reject(new Error("Could not start PowerShell: " + error.message)));
+    child.on("error", error => {
+      clearTimeout(timer);
+      reject(new Error("Could not start PowerShell: " + error.message));
+    });
     child.on("close", code => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(
+          "The InDesign bridge did not finish within " + timeoutMs + " ms and was stopped. " +
+          "InDesign may still be busy (for example, showing a dialog) and the operation may still complete; " +
+          "check InDesign before retrying. Adjust INDESIGN_BRIDGE_TIMEOUT_MS if large jobs need more time.",
+        ));
+        return;
+      }
       if (code !== 0) {
         const errorLine = stdout.trim();
         if (errorLine.startsWith("MCP_ERROR:")) {
@@ -238,9 +281,9 @@ async function runBridge(script, { connectExistingOnly = false } = {}) {
 }
 
 function register(server, name, config, handler) {
-  server.registerTool(name, config, async args => {
+  server.registerTool(name, config, async (args, ctx) => {
     try {
-      return textResult(await handler(args));
+      return textResult(await handler(args, ctx?.mcpReq?.signal));
     } catch (error) {
       return toolError(error);
     }
@@ -280,8 +323,8 @@ function trustedScriptExecutionScript(filePath, relativePath) {
   ].join("\n"));
 }
 
-async function runTrustedScript(filePath, relativePath) {
-  return callInDesign(trustedScriptExecutionScript(filePath, relativePath), { connectExistingOnly: true });
+async function runTrustedScript(filePath, relativePath, signal) {
+  return callInDesign(trustedScriptExecutionScript(filePath, relativePath), { connectExistingOnly: true, signal });
 }
 
 const hexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/).describe("Six-digit RGB hex color, for example #245B4A");
@@ -387,8 +430,8 @@ function createServer() {
       overwrite_pdf: z.boolean().default(false).describe("Set explicitly to true to replace an existing PDF"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async args => {
-    const inddPath = await outputFile(args.output_indd, "INDD yolu");
+  }, async (args, signal) => {
+    const inddPath = await outputFile(args.output_indd, "INDD path");
     if (path.win32.extname(inddPath).toLowerCase() !== ".indd") {
       throw new Error("The output InDesign file must end with .indd.");
     }
@@ -398,7 +441,7 @@ function createServer() {
 
     let pdfPath = null;
     if (args.output_pdf) {
-      pdfPath = await outputFile(args.output_pdf, "PDF yolu");
+      pdfPath = await outputFile(args.output_pdf, "PDF path");
       if (path.win32.extname(pdfPath).toLowerCase() !== ".pdf") {
         throw new Error("The PDF path must end with .pdf.");
       }
@@ -515,19 +558,19 @@ function createServer() {
       "}",
       "return {saved:true, indesignPath:String(inddFile.fsName), pdfPath:pdfFile ? String(pdfFile.fsName) : null, pages:args.pages.length, elementsPerPage:createdCounts, imagePaths:placedImages};",
     ].join("\n"));
-    return callInDesign(script);
+    return callInDesign(script, { signal });
   });
   register(server, "indesign_status", {
     description: "Shows the running InDesign version and its open documents. Connects only to an InDesign instance that is already running.",
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true },
-  }, async () => callInDesign(documentStatusScript()));
+  }, async (args, signal) => callInDesign(documentStatusScript(), { signal }));
 
   register(server, "indesign_uxp_status", {
     description: "Reports whether the opt-in local UXP bridge is configured, listening, and connected to a loaded InDesign panel, then reads active-document metadata through UXP when the panel is online. This tool does not use COM or launch InDesign.",
     inputSchema: z.object({ timeout_ms: uxpTimeoutSchema }).strict(),
     annotations: { readOnlyHint: true, idempotentHint: true },
-  }, async args => {
+  }, async (args, signal) => {
     const state = uxpPanelReadyState();
     if (!state.apiEnabled) {
       return { ...state, panelConnected: false, indesign: null, error: "UXP tools are disabled. Set INDESIGN_PANEL_HTTP_ENABLED=true and restart the MCP server." };
@@ -539,7 +582,7 @@ function createServer() {
       return { ...state, panelConnected: false, indesign: null, error: "No UXP panel poller is connected. Load the InDesign MCP panel in InDesign." };
     }
     try {
-      const indesign = await callUxp("status", {}, { timeoutMs: args.timeout_ms });
+      const indesign = await callUxp("status", {}, { timeoutMs: args.timeout_ms, signal });
       return { ...state, panelConnected: true, indesign };
     } catch (error) {
       return { ...state, panelConnected: false, indesign: null, error: error instanceof Error ? error.message : String(error) };
@@ -553,7 +596,7 @@ function createServer() {
       timeout_ms: uxpTimeoutSchema,
     }).strict(),
     annotations: { readOnlyHint: true, idempotentHint: true },
-  }, async args => callUxp("inspect_document", args.document_id === undefined ? {} : { documentId: args.document_id }, { timeoutMs: args.timeout_ms }));
+  }, async (args, signal) => callUxp("inspect_document", args.document_id === undefined ? {} : { documentId: args.document_id }, { timeoutMs: args.timeout_ms, signal }));
 
   register(server, "indesign_uxp_read_text_frame", {
     description: "Reads the text in one explicitly identified text frame through UXP. Use IDs returned by indesign_uxp_inspect_document; text is capped at 50,000 characters and may be marked truncated.",
@@ -563,10 +606,10 @@ function createServer() {
       timeout_ms: uxpTimeoutSchema,
     }).strict(),
     annotations: { readOnlyHint: true, idempotentHint: true },
-  }, async args => callUxp("read_text_frame", {
+  }, async (args, signal) => callUxp("read_text_frame", {
     documentId: args.document_id,
     textFrameId: args.text_frame_id,
-  }, { timeoutMs: args.timeout_ms }));
+  }, { timeoutMs: args.timeout_ms, signal }));
 
   register(server, "indesign_uxp_set_text_frame", {
     description: "Replaces the entire contents of one explicitly identified text frame through UXP. The frame must not be locked; this modifies the document and can affect its saved state. Use IDs returned by inspection. After a timeout, the panel may still have completed the write; inspect the frame before retrying and do not retry blindly.",
@@ -577,11 +620,11 @@ function createServer() {
       timeout_ms: uxpTimeoutSchema,
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-  }, async args => callUxp("set_text_frame", {
+  }, async (args, signal) => callUxp("set_text_frame", {
     documentId: args.document_id,
     textFrameId: args.text_frame_id,
     text: args.text,
-  }, { timeoutMs: args.timeout_ms, mutating: true }));
+  }, { timeoutMs: args.timeout_ms, mutating: true, signal }));
 
   register(server, "indesign_uxp_create_text_frame", {
     description: "Creates a text frame on one explicitly identified page in one explicitly identified document through UXP. Coordinates are passed directly as point-valued [top, left, bottom, right] bounds and use InDesign's current ruler zero point; verify placement in InDesign because this UXP path has not been host-verified. After a timeout, the frame may still have been created; inspect before retrying and do not retry blindly.",
@@ -593,14 +636,14 @@ function createServer() {
       timeout_ms: uxpTimeoutSchema,
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async args => {
+  }, async (args, signal) => {
     validateUxpBounds(args.bounds_pt);
     return callUxp("create_text_frame", {
       documentId: args.document_id,
       pageId: args.page_id,
       boundsPt: args.bounds_pt,
       text: args.text,
-    }, { timeoutMs: args.timeout_ms, mutating: true });
+    }, { timeoutMs: args.timeout_ms, mutating: true, signal });
   });
 
   register(server, "indesign_uxp_list_paragraph_styles", {
@@ -610,9 +653,9 @@ function createServer() {
       timeout_ms: uxpTimeoutSchema,
     }).strict(),
     annotations: { readOnlyHint: true, idempotentHint: true },
-  }, async args => callUxp("list_paragraph_styles", {
+  }, async (args, signal) => callUxp("list_paragraph_styles", {
     documentId: args.document_id,
-  }, { timeoutMs: args.timeout_ms }));
+  }, { timeoutMs: args.timeout_ms, signal }));
 
   register(server, "indesign_uxp_apply_paragraph_style", {
     description: "Applies one paragraph style from the explicitly identified document to all paragraphs in an explicitly identified text frame, or to one zero-based paragraph when paragraph_index is supplied. Formatting overrides are preserved. This changes the document. After a timeout, the style may still have been applied; inspect before retrying and do not retry blindly.",
@@ -624,12 +667,12 @@ function createServer() {
       timeout_ms: uxpTimeoutSchema,
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-  }, async args => callUxp("apply_paragraph_style", {
+  }, async (args, signal) => callUxp("apply_paragraph_style", {
     documentId: args.document_id,
     textFrameId: args.text_frame_id,
     paragraphStyleId: args.paragraph_style_id,
     ...(args.paragraph_index === undefined ? {} : { paragraphIndex: args.paragraph_index }),
-  }, { timeoutMs: args.timeout_ms, mutating: true }));
+  }, { timeoutMs: args.timeout_ms, mutating: true, signal }));
 
   register(server, "indesign_run_trusted_script", {
     description: "Run one user-approved .jsx file beneath INDESIGN_TRUSTED_SCRIPT_DIR. Only relative paths are accepted. This executes trusted local InDesign code, which can change documents, files, and preferences; it never starts a new InDesign instance. Call only after the user explicitly approves the specific script.",
@@ -638,10 +681,10 @@ function createServer() {
       confirm: z.boolean().describe("Set true only after the user explicitly approves running this specific JSX file."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async args => {
+  }, async (args, signal) => {
     if (args.confirm !== true) throw new Error("Explicit approval is required before running the selected JSX file.");
     const filePath = await resolveTrustedJsxPath(process.env.INDESIGN_TRUSTED_SCRIPT_DIR, args.script_path);
-    return runTrustedScript(filePath, args.script_path.trim());
+    return runTrustedScript(filePath, args.script_path.trim(), signal);
   });
 
   register(server, "indesign_open_document", {
@@ -650,13 +693,13 @@ function createServer() {
       path: z.string().trim().min(1).describe("Absolute Windows path of the file to open"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false },
-  }, async ({ path: requestedPath }) => {
+  }, async ({ path: requestedPath }, signal) => {
     const filePath = await existingFile(requestedPath, "Document");
     return callInDesign(makeScript({ path: filePath }, [
       "var file = new File(args.path);",
       "var doc = app.open(file, true);",
       "return {name:String(doc.name), path:String(doc.fullName.fsName), pages:doc.pages.length};",
-    ].join("\n")));
+    ].join("\n")), { signal });
   });
 
   register(server, "indesign_create_document", {
@@ -668,7 +711,7 @@ function createServer() {
       facing_pages: z.boolean().default(false).describe("Use facing pages"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false },
-  }, async args => {
+  }, async (args, signal) => {
     return callInDesign(makeScript({
       widthPt: args.width_pt,
       heightPt: args.height_pt,
@@ -685,7 +728,7 @@ function createServer() {
       "while (doc.pages.length < args.pages) doc.pages.add();",
       "while (doc.pages.length > args.pages) doc.pages.item(doc.pages.length - 1).remove();",
       "return {name:String(doc.name), pages:doc.pages.length, saved:Boolean(doc.saved)};",
-    ].join("\n")));
+    ].join("\n")), { signal });
   });
 
   register(server, "indesign_add_text_frame", {
@@ -699,7 +742,7 @@ function createServer() {
       text: z.string().max(8000).describe("Text to place in the frame"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async args => {
+  }, async (args, signal) => {
     if (args.bottom_pt <= args.top_pt || args.right_pt <= args.left_pt) {
       throw new Error("The frame's bottom must be greater than its top, and its right greater than its left.");
     }
@@ -726,7 +769,7 @@ function createServer() {
       "frame.geometricBounds = [pageBounds[0] + args.top, pageBounds[1] + args.left, pageBounds[0] + args.bottom, pageBounds[1] + args.right];",
       "frame.contents = args.text;",
       "return {pageIndex:args.pageIndex, frameId:frame.id, boundsPt:[args.top,args.left,args.bottom,args.right], textLength:String(args.text).length};",
-    ].join("\n")));
+    ].join("\n")), { signal });
   });
 
   register(server, "indesign_save_active_document", {
@@ -735,7 +778,7 @@ function createServer() {
       path: z.string().trim().min(1).optional().describe("New .indd save path. When omitted, saves to the current file."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async ({ path: requestedPath }) => {
+  }, async ({ path: requestedPath }, signal) => {
     let filePath = null;
     if (requestedPath) {
       filePath = await outputFile(requestedPath, "Save path");
@@ -761,7 +804,7 @@ function createServer() {
       "  }",
       "}",
       "return {name:String(doc.name), path:String(doc.fullName.fsName), saved:Boolean(doc.saved)};",
-    ].join("\n")));
+    ].join("\n")), { signal });
   });
 
   register(server, "indesign_export_pdf", {
@@ -772,8 +815,8 @@ function createServer() {
       overwrite: z.boolean().default(false).describe("Allow replacing the target PDF if it exists"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, async args => {
-    const filePath = await outputFile(args.path, "PDF yolu");
+  }, async (args, signal) => {
+    const filePath = await outputFile(args.path, "PDF path");
     if (path.win32.extname(filePath).toLowerCase() !== ".pdf") {
       throw new Error("The PDF file path must end with .pdf.");
     }
@@ -789,7 +832,7 @@ function createServer() {
       "if (target.exists && !args.overwrite) throw new Error('The PDF file already exists. Use overwrite=true to replace it.');",
       "doc.exportFile(ExportFormat.PDF_TYPE, target, false);",
       "return {name:String(doc.name), path:String(target.fsName), exported:true};",
-    ].join("\n")));
+    ].join("\n")), { signal });
   });
 
   return server;
