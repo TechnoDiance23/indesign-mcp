@@ -16,7 +16,10 @@ const changelog = readFileSync("CHANGELOG.md", "utf8");
 const tagVersion = process.env.TAG_VERSION;
 
 const errors = [];
-if (packageJson.name !== manifest.name) {
+// The npm package is scoped (the unscoped name "indesign-mcp" belongs to an
+// unrelated project on npm); the MCPB bundle keeps the plain name.
+const unscopedPackageName = packageJson.name.replace(/^@[^/]+\//, "");
+if (unscopedPackageName !== manifest.name) {
   errors.push(`Package name ${packageJson.name} does not match MCPB name ${manifest.name}`);
 }
 const versions = {

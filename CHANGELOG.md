@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file. The format is b
 
 First release after 0.2.0. Version 0.3.0 was prepared on 2026-12-04 but never tagged or published, and the planned 0.3.1 bug-fix release was folded into this one; their changes are listed here. This is a minor release because it adds the UXP document tools alongside the fixes.
 
+### Changed
+
+- The npm package name is now `@turquastra/indesign-mcp`, and `server.json` points the MCP Registry at it. The unscoped name `indesign-mcp` on npm belongs to an unrelated project, so the previous metadata would have referred to someone else's package. The MCPB bundle and the `indesign-mcp` command keep their names.
+
 ### Added
 
 - Opt-in UXP MCP tools for bridge status, document/page/text-frame inspection and link health, capped frame text reads, whole-frame text replacement, text-frame creation, and paragraph-style listing and application. They use fixed allowlisted actions and require the loaded UXP panel; they do not use COM or launch InDesign.
