@@ -44,29 +44,50 @@ function setCorsHeaders(request, response, expectedOrigin) {
 function sendJson(request, response, statusCode, body, expectedOrigin) {
   setBaseHeaders(response);
   setCorsHeaders(request, response, expectedOrigin);
-  response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
+  const headers = { "Content-Type": "application/json; charset=utf-8" };
+  // An oversized body may still be arriving; do not reuse this connection.
+  if (statusCode === 413) headers.Connection = "close";
+  response.writeHead(statusCode, headers);
   response.end(JSON.stringify(body));
 }
 
-async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > maxBytes) {
-      const error = new Error("Request body is too large.");
-      error.statusCode = 413;
-      throw error;
-    }
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    const error = new Error("Request body must be valid JSON.");
-    error.statusCode = 400;
-    throw error;
-  }
+function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
+  // Read with events instead of `for await`: leaving a `for await` loop early
+  // destroys the request socket, so an oversized body could reset the
+  // connection before the 413 response was written (seen on Node 24). Here
+  // the rest of an oversized body is drained and discarded instead.
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    const fail = (statusCode, message) => {
+      const error = new Error(message);
+      error.statusCode = statusCode;
+      reject(error);
+    };
+    request.on("data", chunk => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        fail(413, "Request body is too large.");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      if (tooLarge) return;
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        fail(400, "Request body must be valid JSON.");
+      }
+    });
+    request.on("error", error => {
+      if (!tooLarge) reject(error);
+    });
+  });
 }
 
 async function sendStaticFile(request, response, fileInfo, expectedOrigin, webRoot) {
