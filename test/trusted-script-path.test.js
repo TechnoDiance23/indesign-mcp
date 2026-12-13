@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { resolveTrustedJsxPath } from "../src/trusted-script-path.js";
+import { listTrustedJsxScripts, resolveTrustedJsxPath } from "../src/trusted-script-path.js";
 
 const fixtureDirectory = fileURLToPath(new URL("./fixtures/trusted-jsx/", import.meta.url));
 
@@ -63,4 +63,40 @@ test("rejects symlinks whose target is outside the trusted folder", async t => {
   }
 
   await assert.rejects(resolveTrustedJsxPath(trustedDirectory, "linked.jsx"), /outside/);
+});
+
+test("listing skips links that leave the trusted folder", async t => {
+  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "indesign-mcp-list-"));
+  t.after(() => rm(temporaryDirectory, { recursive: true, force: true }));
+  const trustedDirectory = path.join(temporaryDirectory, "trusted");
+  await mkdir(path.join(trustedDirectory, "nested"), { recursive: true });
+  await writeFile(path.join(trustedDirectory, "b.jsx"), "// b\n");
+  await writeFile(path.join(trustedDirectory, "nested", "a.jsx"), "// a\n");
+  await writeFile(path.join(trustedDirectory, "notes.txt"), "not a script\n");
+  await writeFile(path.join(temporaryDirectory, "outside.jsx"), "// outside\n");
+  try {
+    await symlink(path.join(temporaryDirectory, "outside.jsx"), path.join(trustedDirectory, "linked.jsx"), "file");
+  } catch (error) {
+    if (!["EPERM", "EACCES", "ENOSYS"].includes(error.code)) throw error;
+  }
+  assert.deepEqual(await listTrustedJsxScripts(trustedDirectory), ["b.jsx", "nested/a.jsx"]);
+});
+
+test("an unreadable subfolder does not hide the other trusted scripts", {
+  skip: process.platform === "win32" || process.getuid?.() === 0
+    ? "file permissions cannot revoke read access for this account"
+    : false,
+}, async t => {
+  const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "indesign-mcp-locked-"));
+  const lockedDirectory = path.join(temporaryDirectory, "locked");
+  t.after(async () => {
+    await chmod(lockedDirectory, 0o700).catch(() => {});
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  });
+  await mkdir(lockedDirectory);
+  await writeFile(path.join(temporaryDirectory, "visible.jsx"), "// visible\n");
+  await writeFile(path.join(lockedDirectory, "hidden.jsx"), "// hidden\n");
+  await chmod(lockedDirectory, 0o000);
+
+  assert.deepEqual(await listTrustedJsxScripts(temporaryDirectory), ["visible.jsx"]);
 });

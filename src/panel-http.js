@@ -1,7 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listTrustedJsxScripts, resolveTrustedJsxPath } from "./trusted-script-path.js";
@@ -70,20 +69,25 @@ async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
   }
 }
 
-async function sendStaticFile(request, response, fileInfo, expectedOrigin) {
-  const filePath = path.join(PANEL_WEB_ROOT, fileInfo.file);
-  if (!existsSync(filePath) || !(await stat(filePath)).isFile()) {
+async function sendStaticFile(request, response, fileInfo, expectedOrigin, webRoot) {
+  // The panel assets are small, so read them whole: a streaming read error
+  // after the response started would otherwise be an unhandled stream error
+  // that terminates the whole MCP server process.
+  let content;
+  try {
+    content = await readFile(path.join(webRoot, fileInfo.file));
+  } catch {
     sendJson(request, response, 503, { error: "Panel assets are unavailable." }, expectedOrigin);
     return;
   }
   setBaseHeaders(response);
   setCorsHeaders(request, response, expectedOrigin);
-  const headers = { "Content-Type": fileInfo.contentType };
+  const headers = { "Content-Type": fileInfo.contentType, "Content-Length": content.length };
   if (fileInfo.file === "ui.html") {
     headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
   }
   response.writeHead(200, headers);
-  createReadStream(filePath).pipe(response);
+  response.end(content);
 }
 
 /** Create the loopback server. Pairing issues an in-memory token for protected API routes. */
@@ -94,13 +98,28 @@ export function createPanelHttpServer({
   uxpBridgeQueue,
   expectedHost = () => `127.0.0.1:${PANEL_HTTP_PORT}`,
   expectedOrigin = PANEL_HTTP_ORIGIN,
+  webRoot = PANEL_WEB_ROOT,
 }) {
   if (typeof getStatus !== "function" || typeof runScript !== "function") {
     throw new TypeError("Panel status and script handlers are required.");
   }
   const token = randomBytes(32).toString("base64url");
 
-  return createServer(async (request, response) => {
+  const server = createServer((request, response) => {
+    handleRequest(request, response).catch(error => {
+      // Never let an unexpected handler failure become an unhandled rejection,
+      // which would terminate the stdio MCP server as well.
+      process.stderr.write(`[panel] Request failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      if (!response.headersSent) {
+        sendJson(request, response, 500, { error: "Internal panel API error." }, typeof expectedOrigin === "function" ? expectedOrigin() : expectedOrigin);
+      } else {
+        response.destroy();
+      }
+    });
+  });
+  return server;
+
+  async function handleRequest(request, response) {
     const origin = request.headers.origin;
     const allowedOrigin = typeof expectedOrigin === "function" ? expectedOrigin() : expectedOrigin;
     setBaseHeaders(response);
@@ -149,7 +168,7 @@ export function createPanelHttpServer({
 
     const staticFile = STATIC_FILES.get(requestUrl.pathname);
     if (request.method === "GET" && staticFile) {
-      await sendStaticFile(request, response, staticFile, allowedOrigin);
+      await sendStaticFile(request, response, staticFile, allowedOrigin, webRoot);
       return;
     }
 
@@ -324,7 +343,7 @@ export function createPanelHttpServer({
     }
 
     sendJson(request, response, 404, { error: "Not found." }, allowedOrigin);
-  });
+  }
 }
 
 export async function startPanelHttpServer({

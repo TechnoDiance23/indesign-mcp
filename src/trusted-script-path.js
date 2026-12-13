@@ -88,7 +88,14 @@ export async function listTrustedJsxScripts(trustedDirectory, { maxScripts = 200
   let visitedEntries = 0;
   async function visit(currentDirectory, segments, depth) {
     if (depth > maxDepth || scripts.size >= maxScripts || visitedEntries >= 5000) return;
-    const entries = await readdir(currentDirectory, { withFileTypes: true });
+    let entries;
+    try {
+      entries = await readdir(currentDirectory, { withFileTypes: true });
+    } catch (error) {
+      // An unreadable subfolder must not hide every other script in the trusted folder.
+      if (depth > 0) return;
+      throw error;
+    }
     entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
       if (scripts.size >= maxScripts || visitedEntries >= 5000) break;
