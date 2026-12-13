@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "indesign-mcp",
   "display_name": "InDesign MCP",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Create editable Adobe InDesign documents from AI-assisted design requests on Windows.",
   "long_description": "An independent, unofficial local MCP server for Adobe InDesign on Windows; it is not affiliated with or endorsed by Adobe. It creates editable INDD layouts and can export PDFs through local Windows COM automation. Optional tools use a local InDesign UXP panel over loopback HTTP. It does not provide a remote service.",
   "author": {

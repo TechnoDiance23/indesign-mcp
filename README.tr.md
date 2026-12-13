@@ -42,7 +42,7 @@ COM düzen araçlarındaki koordinatlar punto cinsindendir ve her sayfanın sol 
 
 ## Test durumu
 
-**Gerçek InDesign.** COM iş akışı, proje sahibi tarafından Windows'ta Adobe InDesign 2027 (22.0.0.104) ile bir kez doğrulandı: canlı bir MCP istemcisi InDesign'ı sorguladı, tek sayfalı bir belge oluşturdu, PDF dışa aktardı ve kaydedilen belgenin InDesign'da açık olduğunu doğruladı. Bu kontrol, COM verisinin standart giriş üzerinden gönderilmesi dahil 0.3.1 değişikliklerinden öncedir. Başka InDesign sürümü doğrulanmadı.
+**Gerçek InDesign.** COM iş akışı, proje sahibi tarafından Windows'ta Adobe InDesign 2027 (22.0.0.104) ile bir kez doğrulandı: canlı bir MCP istemcisi InDesign'ı sorguladı, tek sayfalı bir belge oluşturdu, PDF dışa aktardı ve kaydedilen belgenin InDesign'da açık olduğunu doğruladı. Bu kontrol, COM verisinin standart giriş üzerinden gönderilmesi dahil 0.4.0 değişikliklerinden öncedir. Başka InDesign sürümü doğrulanmadı.
 
 **Gerçek ortamda doğrulanmadı.** UXP paneli ve `indesign_uxp_*` araçları InDesign içine hiç yüklenmedi ve çalıştırılmadı. UXP yolu InDesign'ın cetvel sıfır noktasını normalize etmediği için yeni çerçevenin yerini görsel olarak kontrol edin. [İstemci kurulum kılavuzundaki](docs/client-setup.tr.md) istemci entegrasyonlarının her biri uçtan uca doğrulanmadı.
 

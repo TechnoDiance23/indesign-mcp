@@ -40,7 +40,7 @@ Coordinates in the COM layout tools are in points, measured from each page's top
 
 ## Tested status
 
-**Real InDesign.** The COM workflow was verified once by the maintainer on Windows with Adobe InDesign 2027 (22.0.0.104): a live MCP client queried InDesign, created a one-page document, exported a PDF, and confirmed that the saved document was open in InDesign. That check predates the 0.3.1 changes, including the switch to sending COM payloads over standard input. No other InDesign version has been verified.
+**Real InDesign.** The COM workflow was verified once by the maintainer on Windows with Adobe InDesign 2027 (22.0.0.104): a live MCP client queried InDesign, created a one-page document, exported a PDF, and confirmed that the saved document was open in InDesign. That check predates the 0.4.0 changes, including the switch to sending COM payloads over standard input. No other InDesign version has been verified.
 
 **Not verified in a real host.** The UXP panel and the `indesign_uxp_*` tools have never been loaded into or run inside InDesign. Visually confirm new-frame placement, because the UXP path does not normalize InDesign's ruler zero point. The individual AI client integrations in the [client setup guide](docs/client-setup.md) have not each been verified end to end.
 
