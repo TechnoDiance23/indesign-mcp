@@ -1,175 +1,144 @@
 # Client setup
 
-This project uses a local stdio MCP server. Each host has its own configuration format; there is no single setting that connects it to every AI product. Claude Desktop currently supports a packaged `.mcpb` Desktop Extension; the other examples below use local stdio settings. Follow each host's current official documentation if its format changes.
+InDesign MCP is a **local stdio MCP server**. The AI client starts `node src/index.js` as a child process on the same Windows computer as InDesign and talks to it over standard input and output. There is no hosted or remote endpoint, and no single setting connects it to every AI product: each client has its own configuration.
 
-Replace the example paths below with the real paths on your computer. Use an absolute path to node.exe and to this repository's src/index.js. The environment setting enables COM activation and may start InDesign when a tool is first called.
+[Türkçe](client-setup.tr.md)
 
-## Generic command
+> **Tested status.** The COM workflow was verified once with a live MCP client on Windows with Adobe InDesign 2027 (22.0.0.104). The individual client integrations below have **not** each been verified end to end. The configuration formats come from each vendor's documentation, checked on 2026-12-13; follow the linked official pages if a format has changed.
 
-    C:\Program Files\nodejs\node.exe C:\path\to\indesign-mcp\src\index.js
+## Before you start
 
-Set the working directory to the repository folder. The server scans registered InDesign ProgIDs automatically. Set INDESIGN_PROGID only if you need to pin a specific registered version.
+1. Install Node.js 22 or newer and run `npm ci` in the repository (or run `install.cmd`).
+2. Note two absolute paths. The examples below use placeholders; replace them with your own:
+   - Node.js: `C:\Program Files\nodejs\node.exe`
+   - Server entry point: `C:\path\to\indesign-mcp\src\index.js`
+3. Decide which optional settings you need:
 
-## Optional trusted JSX and UXP panel
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `INDESIGN_LAUNCH_IF_NEEDED` | unset (off) | `true` lets COM tools start InDesign when no running instance is found. |
+| `INDESIGN_PROGID` | auto-detect | Pins a registered COM ProgID such as `InDesign.Application.2027`. |
+| `INDESIGN_BRIDGE_TIMEOUT_MS` | `600000` (10 min) | Stops a COM call that has not returned (for example while InDesign shows a dialog) so later calls are not blocked. Accepted range: 1,000 to 3,600,000. |
+| `INDESIGN_TRUSTED_SCRIPT_DIR` | unset (off) | Enables the trusted JSX tool for `.jsx` files inside this folder only. |
+| `INDESIGN_PANEL_HTTP_ENABLED` | unset (off) | `true` starts the loopback panel API used by the UXP panel and the `indesign_uxp_*` tools. |
+| `POWERSHELL_EXE` | `powershell.exe` | PowerShell executable used for the COM bridge. |
 
-`INDESIGN_TRUSTED_SCRIPT_DIR` is unset by default, so the trusted JSX tool is unavailable until you explicitly configure a folder. Choose a folder containing only scripts you have reviewed. The tool accepts relative `.jsx` paths within that folder and rejects absolute paths, traversal, and links that resolve outside it. It runs the selected file with InDesign's full local permissions; it is not a sandbox.
+Generic command line, run from the repository folder:
 
-The InDesign UXP panel API is also off by default. To opt in, set `INDESIGN_PANEL_HTTP_ENABLED` to `true` in your MCP server environment. The server then binds only to `127.0.0.1:4318` and creates a random 256-bit token in memory. The UXP WebView pairs with a POST from its exact `http://127.0.0.1:4318` origin; it does not require copying a token into config. Status, script listing, and JSX execution require the bearer token, and execution also requires explicit panel approval. The API rejects other Host and Origin values. A port conflict logs a panel error and leaves the stdio MCP tools available.
+    "C:\Program Files\nodejs\node.exe" "C:\path\to\indesign-mcp\src\index.js"
 
-Example values are placeholders; replace the trusted folder only on your own machine:
-
-    INDESIGN_TRUSTED_SCRIPT_DIR=C:\\path\\to\\trusted-jsx
-    INDESIGN_PANEL_HTTP_ENABLED=true
-
-For Codex, add those keys to the existing `env` table only when opting in:
-
-    env = {
-      INDESIGN_LAUNCH_IF_NEEDED = "true",
-      INDESIGN_TRUSTED_SCRIPT_DIR = "C:\\path\\to\\trusted-jsx",
-      INDESIGN_PANEL_HTTP_ENABLED = "true"
-    }
-
-Load `uxp-panel/manifest.json` with UXP Developer Tool for development. To distribute the panel, use UXP Developer Tool's `.ccx` packaging flow; do not create a `.ccx` by renaming or zipping the source directory. Install the resulting package through Creative Cloud Desktop or UPIA. This repository's panel source has not been loaded into InDesign during this implementation.
-
-Adobe reference: [InDesign UXP manifest](https://developer.adobe.com/indesign/uxp/plugins/concepts/manifest/), [InDesign UXP plugins](https://developer.adobe.com/indesign/uxp/plugins/), [network permissions](https://developer.adobe.com/uxp/guides/how-to/recipes/network/), [WebView](https://developer.adobe.com/indesign/uxp/uxp/reference-js/Global%20Members/HTML%20Elements/HTMLWebViewElement/), and [plugin installation](https://developer.adobe.com/uxp/guides/how-to/distribution/install/).
-
-## Codex
-
-Add this to Codex config.toml:
-
-    [mcp_servers.indesign]
-    command = "C:\\Program Files\\nodejs\\node.exe"
-    args = ["C:\\path\\to\\indesign-mcp\\src\\index.js"]
-    cwd = "C:\\path\\to\\indesign-mcp"
-    env = { INDESIGN_LAUNCH_IF_NEEDED = "true" }
-    tool_timeout_sec = 120
-
-Restart Codex after editing. See the [Codex MCP documentation](https://developers.openai.com/codex/mcp/).
+The server writes only MCP messages to standard output; diagnostics go to standard error.
 
 ## Claude Desktop
 
-Build the Desktop Extension package from the repository:
+Claude Desktop supports two methods. Use one, not both, so the server is not started twice.
+
+### Option A: Desktop Extension (MCPB package)
+
+Build the package from the repository:
 
     npm ci
     npx --yes @anthropic-ai/mcpb pack . indesign-mcp.mcpb
 
-In Claude Desktop, go to **Settings → Desktop app → Manage extensions → Advanced settings → Extension Developer → Install Extension…** and select `indesign-mcp.mcpb`. Review the extension's setting for starting InDesign through COM. The package includes this project's runtime dependencies. See [Claude's Desktop Extensions guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop) and the [MCPB format](https://github.com/modelcontextprotocol/mcpb).
+In Claude Desktop, open **Settings → Desktop app**, select **Manage** next to Extensions (older layouts: **Settings → Extensions**), then under **Advanced settings → Extension Developer** choose **Install Extension…** and select `indesign-mcp.mcpb`. The extension settings expose the trusted JSX folder, the local panel API, and whether InDesign may be started through COM. On Team and Enterprise plans, owners can restrict desktop extensions.
+
+Sources: [Getting started with local MCP servers on Claude Desktop](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop) and the [MCPB format](https://github.com/modelcontextprotocol/mcpb).
+
+### Option B: JSON configuration
+
+Open Claude Desktop **Settings → Developer → Edit Config**. On Windows the file is `%APPDATA%\Claude\claude_desktop_config.json`. Add the server under `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "indesign": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": ["C:\\path\\to\\indesign-mcp\\src\\index.js"],
+      "env": {
+        "INDESIGN_LAUNCH_IF_NEEDED": "true"
+      }
+    }
+  }
+}
+```
+
+Backslashes must be doubled in JSON. Quit Claude Desktop completely and start it again. MCP logs are in `%APPDATA%\Claude\logs` (`mcp.log` and `mcp-server-indesign.log`).
+
+Source: [Connect to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+Claude in a web browser (claude.ai) cannot start a local stdio server, and this project provides no remote endpoint.
 
 ## Claude Code
 
-Add a user-scoped stdio server:
+Add the server with the CLI. Everything after `--` is the command that starts the server. Keep another option, such as `--transport stdio`, between `--env` and the server name; otherwise the CLI reads the name as another environment pair.
 
-    claude mcp add --scope user --transport stdio --env INDESIGN_LAUNCH_IF_NEEDED=true indesign -- "C:\Program Files\nodejs\node.exe" "C:\path\to\indesign-mcp\src\index.js"
+    claude mcp add --env INDESIGN_LAUNCH_IF_NEEDED=true --transport stdio --scope user indesign -- "C:\Program Files\nodejs\node.exe" "C:\path\to\indesign-mcp\src\index.js"
 
-Start a new Claude Code session. See the [Claude Code MCP documentation](https://docs.anthropic.com/en/docs/claude-code/mcp).
+Scopes: `local` (default; you, in the current project), `project` (shared through `.mcp.json` in the repository), and `user` (you, in every project). Check the connection with `claude mcp list` or `claude mcp get indesign`, or run `/mcp` inside a session.
 
-Claude.ai in a browser does not run this local stdio server. This project does not provide a remote MCP service.
+Source: [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
 
-## Google Antigravity
+## OpenAI Codex (CLI and IDE extension)
 
-Add an stdio server entry to Antigravity's MCP configuration:
+Codex reads MCP servers from `~/.codex/config.toml` (on Windows, `%USERPROFILE%\.codex\config.toml`). A project-level `.codex/config.toml` applies only to trusted projects. OpenAI's documentation states that the Codex CLI, the Codex IDE extension, and the ChatGPT desktop app share this configuration for the same Codex host.
 
-    {
-      "mcpServers": {
-        "indesign": {
-          "command": "C:\\Program Files\\nodejs\\node.exe",
-          "args": ["C:\\path\\to\\indesign-mcp\\src\\index.js"],
-          "cwd": "C:\\path\\to\\indesign-mcp",
-          "env": {
-            "INDESIGN_LAUNCH_IF_NEEDED": "true"
-          }
-        }
-      }
-    }
+```toml
+[mcp_servers.indesign]
+command = 'C:\Program Files\nodejs\node.exe'
+args = ['C:\path\to\indesign-mcp\src\index.js']
+cwd = 'C:\path\to\indesign-mcp'
+startup_timeout_sec = 20
+# Large layouts and PDF export can take longer than the 60-second default.
+tool_timeout_sec = 300
 
-Reload the MCP server list. See [Antigravity MCP documentation](https://antigravity.google/docs/mcp).
+[mcp_servers.indesign.env]
+INDESIGN_LAUNCH_IF_NEEDED = "true"
+```
 
-## Gemini CLI
+Single-quoted TOML strings are literal, so Windows backslashes need no escaping; in double-quoted strings write `\\`. Use a separate `[mcp_servers.indesign.env]` table rather than a multi-line inline `env = { ... }`. Set `enabled = false` to keep the entry without starting the server.
 
-Add a local server under mcpServers in Gemini CLI's settings.json:
+Alternatively, add it from the command line:
 
-    {
-      "mcpServers": {
-        "indesign": {
-          "command": "C:\\Program Files\\nodejs\\node.exe",
-          "args": ["C:\\path\\to\\indesign-mcp\\src\\index.js"],
-          "cwd": "C:\\path\\to\\indesign-mcp",
-          "env": {
-            "INDESIGN_LAUNCH_IF_NEEDED": "true"
-          }
-        }
-      }
-    }
+    codex mcp add indesign --env INDESIGN_LAUNCH_IF_NEEDED=true -- "C:\Program Files\nodejs\node.exe" "C:\path\to\indesign-mcp\src\index.js"
 
-Reload the MCP list or start a new session. See [Gemini CLI MCP documentation](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md).
+Start a new Codex session after editing the file.
 
-## Visual Studio Code
+Source: [Codex: Model Context Protocol](https://developers.openai.com/codex/mcp) (currently redirects to `learn.chatgpt.com/docs/extend/mcp`).
 
-Use an MCP server entry in VS Code's mcp.json:
+## ChatGPT
 
-    {
-      "servers": {
-        "indesign": {
-          "type": "stdio",
-          "command": "C:\\Program Files\\nodejs\\node.exe",
-          "args": ["C:\\path\\to\\indesign-mcp\\src\\index.js"],
-          "cwd": "C:\\path\\to\\indesign-mcp",
-          "env": {
-            "INDESIGN_LAUNCH_IF_NEEDED": "true"
-          }
-        }
-      }
-    }
+ChatGPT itself does not start local stdio servers. Its custom MCP servers are added by **Server URL** and use the SSE or streaming HTTP transports ([Add custom MCP server](https://developers.openai.com/api/docs/guides/developer-mode)). This project only provides a local stdio server, so there are no direct ChatGPT setup steps.
 
-See [VS Code MCP configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+OpenAI also documents a [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels): a `tunnel-client` that runs inside your network can connect ChatGPT to a private stdio or HTTP MCP server. It requires OpenAI Platform tunnel permissions and, in a workspace, the workspace admin's permission to use custom MCP servers. This route has **not** been tried with InDesign MCP. If you evaluate it, remember that the tools can open, create, and overwrite files on your Windows computer and that tool results (such as document names and paths) are sent to ChatGPT.
 
-## OpenCode
+The Codex features of the ChatGPT desktop app use the Codex configuration described above.
 
-Add a local server under mcp.servers in OpenCode's opencode.json:
+## Other MCP clients
 
-    {
-      "mcp": {
-        "servers": {
-          "indesign": {
-            "type": "local",
-            "command": [
-              "C:\\Program Files\\nodejs\\node.exe",
-              "C:\\path\\to\\indesign-mcp\\src\\index.js"
-            ],
-            "cwd": "C:\\path\\to\\indesign-mcp",
-            "environment": {
-              "INDESIGN_LAUNCH_IF_NEEDED": "true"
-            }
-          }
-        }
-      }
-    }
+Any client that can launch a local stdio MCP server should work, but only the workflow described under Tested status has been verified. Most clients need the same four pieces of information:
 
-See [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/).
+- **command**: the absolute path to `node.exe`
+- **args**: the absolute path to `src/index.js`
+- **cwd** (if supported): the repository folder
+- **env**: any optional variables from the table above
 
-## Windsurf / Devin Local
+Many JSON-based clients (for example Gemini CLI, Google Antigravity, and Windsurf) use an `mcpServers` object like the Claude Desktop example; Visual Studio Code uses a `servers` object in `mcp.json` with `"type": "stdio"`. Check your client's current MCP documentation for the exact file and keys.
 
-Windsurf's current MCP configuration may be managed through Devin Local. Open the agent's **Customize → MCPs** page and use its option to open the configuration file. Add this server under `mcpServers`:
+## Optional: trusted JSX and the UXP panel
 
-    {
-      "mcpServers": {
-        "indesign": {
-          "command": "C:\\Program Files\\nodejs\\node.exe",
-          "args": ["C:\\path\\to\\indesign-mcp\\src\\index.js"],
-          "env": {
-            "INDESIGN_LAUNCH_IF_NEEDED": "true"
-          }
-        }
-      }
-    }
+`INDESIGN_TRUSTED_SCRIPT_DIR` is unset by default, so the trusted JSX tool is unavailable until you configure a folder. Choose a folder containing only scripts you have reviewed. The tool accepts relative `.jsx` paths inside that folder and rejects absolute paths, traversal, and links that resolve outside it. It runs the selected file with InDesign's full local permissions; it is not a sandbox.
 
-Restart the agent or refresh the MCP list. Current configuration details are in the [Devin Local customization guide](https://docs.devin.ai/desktop/devin-local/customizations) and [MCP configuration reference](https://docs.devin.ai/cli/extensibility/mcp/configuration). Older Windsurf Cascade versions may keep their configuration in a different location; open the MCP settings from the application to find the active file.
+The UXP panel API is also off by default. With `INDESIGN_PANEL_HTTP_ENABLED=true` the server binds only to `127.0.0.1:4318` and creates a random 256-bit token in memory. The panel's WebView pairs with a POST from its exact `http://127.0.0.1:4318` origin, so no token needs to be copied into configuration. Status, script listing, and JSX execution require the bearer token, and execution also requires explicit approval in the panel. Other Host and Origin values are rejected. A port conflict is logged and leaves the stdio tools available.
 
-## Verify
+Load `uxp-panel/manifest.json` with Adobe UXP Developer Tool for development. To distribute the panel, use UXP Developer Tool's `.ccx` packaging; do not rename or zip the source folder. The panel has not been loaded into a real InDesign host as part of this project's testing; its code is covered only by automated simulations. See the [UXP bridge guide](uxp-bridge.md).
+
+Adobe references: [InDesign UXP manifest](https://developer.adobe.com/indesign/uxp/plugins/concepts/manifest/), [InDesign UXP plugins](https://developer.adobe.com/indesign/uxp/plugins/), [network permissions](https://developer.adobe.com/uxp/guides/how-to/recipes/network/), [WebView](https://developer.adobe.com/indesign/uxp/uxp/reference-js/Global%20Members/HTML%20Elements/HTMLWebViewElement/), and [plugin installation](https://developer.adobe.com/uxp/guides/how-to/distribution/install/).
+
+## Verify the connection
 
 1. Restart or reload the AI client.
-2. Confirm that the client lists the InDesign tools.
-3. Call indesign_status.
+2. Confirm that the client lists the `indesign_*` tools.
+3. Call `indesign_status`.
 4. Create a test layout in a disposable output folder.
 
-Tool listing verifies only the MCP connection. A successful InDesign status and saved test document are needed to verify the COM bridge and document export.
+A tool list proves only that the MCP connection works. A successful `indesign_status` call and a saved test document are needed to verify the COM bridge and export.
