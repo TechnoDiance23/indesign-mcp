@@ -1,15 +1,23 @@
 param(
-  [Parameter(Mandatory = $true)]
+  # Optional for backward compatibility. When omitted, the base64 payload is
+  # read from standard input, which avoids the Windows command-line length
+  # limit (32,767 characters) for large layouts and long text.
   [string]$PayloadBase64
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+$app = $null
 
 try {
+  if ([string]::IsNullOrWhiteSpace($PayloadBase64)) {
+    $PayloadBase64 = [System.Console]::In.ReadToEnd()
+  }
+  $PayloadBase64 = $PayloadBase64.Trim()
+  if ([string]::IsNullOrWhiteSpace($PayloadBase64)) { throw "The MCP bridge did not receive a payload." }
   $payloadJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PayloadBase64))
   $payload = ConvertFrom-Json -InputObject $payloadJson
-  if (-not $payload.script) { throw "MCP köprüsüne geçerli bir komut gelmedi." }
+  if (-not $payload.script) { throw "The MCP bridge did not receive a valid script." }
 
   $requestedProgId = $env:INDESIGN_PROGID
   if ($requestedProgId) {
@@ -49,25 +57,29 @@ try {
 
   if (-not $app) {
     if ($connectExistingOnly) {
-      throw "Etkin InDesign COM oturumu bulunamadı. Bu çağrı yeni bir InDesign örneği başlatmaz."
+      throw "No running InDesign COM session was found. This call never starts a new InDesign instance."
     }
     if ($requestedProgId) {
-      throw "InDesign COM oturumuna '$requestedProgId' üzerinden bağlanılamadı. InDesign'ı açın, INDESIGN_PROGID değerini kontrol edin veya INDESIGN_LAUNCH_IF_NEEDED=true ayarını etkinleştirin."
+      throw "Could not connect to InDesign through '$requestedProgId'. Open InDesign, check INDESIGN_PROGID, or set INDESIGN_LAUNCH_IF_NEEDED=true."
     }
-    throw "InDesign COM oturumu bulunamadı. InDesign'ı açın veya INDESIGN_LAUNCH_IF_NEEDED=true ayarını etkinleştirin."
+    throw "No InDesign COM session was found. Open InDesign or set INDESIGN_LAUNCH_IF_NEEDED=true."
   }
 
   $javascriptLanguage = 1246973031
   $result = [string]$app.DoScript([string]$payload.script, $javascriptLanguage)
-  if ([string]::IsNullOrWhiteSpace($result)) { throw "InDesign betiği sonuç döndürmedi." }
+  if ([string]::IsNullOrWhiteSpace($result)) { throw "The InDesign script returned no result." }
 
   $encodedResult = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($result))
   [System.Console]::Out.WriteLine($encodedResult)
-  [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null
   exit 0
 } catch {
   $message = [string]$_.Exception.Message
   $errorPayload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($message))
   [System.Console]::Out.WriteLine("MCP_ERROR:" + $errorPayload)
   exit 1
+} finally {
+  # Release the COM reference on both success and failure paths.
+  if ($app) {
+    try { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null } catch {}
+  }
 }

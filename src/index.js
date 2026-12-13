@@ -14,7 +14,10 @@ import * as z from "zod/v4";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BRIDGE = path.join(ROOT, "bridge", "indesign.ps1");
 const POWERSHELL = process.env.POWERSHELL_EXE || "powershell.exe";
-const MAX_BRIDGE_PAYLOAD = 24000;
+// The payload travels over the PowerShell process's standard input, so it is
+// no longer bound by the 32,767-character Windows command-line limit. This cap
+// only guards against runaway requests.
+const MAX_BRIDGE_PAYLOAD = 4 * 1024 * 1024;
 const WINDOWS = process.platform === "win32";
 const uxpBridgeQueue = createUxpBridgeQueue();
 let panelHttpServer = null;
@@ -74,7 +77,7 @@ function toolError(error) {
 
 function requireWindows() {
   if (!WINDOWS) {
-    throw new Error("Bu sunucu Windows içindir ve yalnızca Windows masaüstü InDesign ile çalışır.");
+    throw new Error("This server runs on Windows only and works with desktop InDesign for Windows.");
   }
 }
 
@@ -82,7 +85,7 @@ function absoluteWindowsPath(value, label) {
   requireWindows();
   const normalized = path.win32.normalize(value.trim());
   if (!path.win32.isAbsolute(normalized)) {
-    throw new Error(label + " için tam Windows yolu girin. Örnek: C:\\InDesignOutput\\dosya.indd");
+    throw new Error(label + " must be an absolute Windows path, for example C:\\InDesignOutput\\file.indd");
   }
   return normalized;
 }
@@ -93,9 +96,9 @@ async function existingFile(value, label) {
   try {
     info = await stat(normalized);
   } catch {
-    throw new Error(label + " bulunamadı: " + normalized);
+    throw new Error(label + " was not found: " + normalized);
   }
-  if (!info.isFile()) throw new Error(label + " bir dosya olmalı: " + normalized);
+  if (!info.isFile()) throw new Error(label + " must be a file: " + normalized);
   return normalized;
 }
 
@@ -105,7 +108,7 @@ async function outputFile(value, label) {
     const info = await stat(path.win32.dirname(normalized));
     if (!info.isDirectory()) throw new Error();
   } catch {
-    throw new Error(label + " için hedef klasör bulunamadı: " + path.win32.dirname(normalized));
+    throw new Error(label + " target folder was not found: " + path.win32.dirname(normalized));
   }
   return normalized;
 }
@@ -185,7 +188,7 @@ async function runBridge(script, { connectExistingOnly = false } = {}) {
   requireWindows();
   const payload = Buffer.from(JSON.stringify({ script, connectExistingOnly }), "utf8").toString("base64");
   if (payload.length > MAX_BRIDGE_PAYLOAD) {
-    throw new Error("İstek çok büyük. Metni kısaltıp yeniden deneyin.");
+    throw new Error("The request is too large. Shorten the text and try again.");
   }
 
   return await new Promise((resolve, reject) => {
@@ -202,33 +205,33 @@ async function runBridge(script, { connectExistingOnly = false } = {}) {
         "Bypass",
         "-File",
         BRIDGE,
-        "-PayloadBase64",
-        payload,
       ],
-      { cwd: ROOT, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: ROOT, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
     );
+    child.stdin.on("error", () => {});
+    child.stdin.end(payload + "\n", "ascii");
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", chunk => { stdout += chunk; });
     child.stderr.on("data", chunk => { stderr += chunk; });
-    child.on("error", error => reject(new Error("PowerShell başlatılamadı: " + error.message)));
+    child.on("error", error => reject(new Error("Could not start PowerShell: " + error.message)));
     child.on("close", code => {
       if (code !== 0) {
         const errorLine = stdout.trim();
         if (errorLine.startsWith("MCP_ERROR:")) {
           const message = Buffer.from(errorLine.slice("MCP_ERROR:".length), "base64").toString("utf8");
-          reject(new Error(message || "InDesign işlemi başarısız oldu."));
+          reject(new Error(message || "The InDesign operation failed."));
           return;
         }
         const detail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n");
-        reject(new Error(detail || ("PowerShell köprüsü " + code + " koduyla kapandı.")));
+        reject(new Error(detail || ("The PowerShell bridge exited with code " + code + ".")));
         return;
       }
       try {
         const raw = Buffer.from(stdout.trim(), "base64").toString("utf8");
         resolve(JSON.parse(raw));
       } catch {
-        reject(new Error("InDesign yanıtı okunamadı. InDesign sürümünü ve COM bağlantısını kontrol edin."));
+        reject(new Error("Could not read the InDesign response. Check the InDesign version and the COM connection."));
       }
     });
   });
@@ -281,13 +284,13 @@ async function runTrustedScript(filePath, relativePath) {
   return callInDesign(trustedScriptExecutionScript(filePath, relativePath), { connectExistingOnly: true });
 }
 
-const hexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/).describe("Altı haneli RGB renk kodu, ör. #245B4A");
+const hexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/).describe("Six-digit RGB hex color, for example #245B4A");
 const layoutBoundsSchema = z.tuple([
   z.number().min(0).max(15552),
   z.number().min(0).max(15552),
   z.number().min(0).max(15552),
   z.number().min(0).max(15552),
-]).describe("[üst, sol, alt, sağ] punto; sayfanın sol üstünden ölçülür");
+]).describe("[top, left, bottom, right] in points, measured from the page's top-left corner");
 
 const layoutTextSchema = z.object({
   type: z.literal("text"),
@@ -309,7 +312,7 @@ const layoutShapeSchema = z.object({
 const layoutImageSchema = z.object({
   type: z.literal("image"),
   bounds_pt: layoutBoundsSchema,
-  path: z.string().trim().min(1).describe("Görselin tam Windows dosya yolu"),
+  path: z.string().trim().min(1).describe("Absolute Windows path of the image file"),
 });
 
 const layoutElementSchema = z.discriminatedUnion("type", [
@@ -336,15 +339,15 @@ async function prepareLayoutPages(args) {
       totalElements++;
       const bounds = element.bounds_pt;
       if (bounds[2] <= bounds[0] || bounds[3] <= bounds[1]) {
-        throw new Error("Sayfa " + (pageIndex + 1) + ": her öğenin altı üstünden ve sağı solundan büyük olmalı.");
+        throw new Error("Page " + (pageIndex + 1) + ": each element's bottom must be greater than its top, and its right greater than its left.");
       }
       if (bounds[2] > args.height_pt || bounds[3] > args.width_pt) {
-        throw new Error("Sayfa " + (pageIndex + 1) + ": bir öğe sayfa sınırının dışına taşıyor.");
+        throw new Error("Page " + (pageIndex + 1) + ": an element extends beyond the page edge.");
       }
       if (element.type === "text") totalTextLength += element.text.length;
       if (element.type === "image") {
         imageCount++;
-        const imagePath = await existingFile(element.path, "Görsel");
+        const imagePath = await existingFile(element.path, "Image");
         elements.push({ ...element, path: imagePath });
       } else {
         elements.push(element);
@@ -353,16 +356,16 @@ async function prepareLayoutPages(args) {
     prepared.push({ ...sourcePage, elements });
   }
 
-  if (totalElements > 120) throw new Error("Tek tasarımda en fazla 120 öğe kullanılabilir.");
-  if (totalTextLength > 5000) throw new Error("Tek tasarımdaki toplam metin 5.000 karakteri aşamaz.");
-  if (imageCount > 12) throw new Error("Tek tasarımda en fazla 12 görsel kullanılabilir.");
+  if (totalElements > 120) throw new Error("A single layout can contain at most 120 elements.");
+  if (totalTextLength > 5000) throw new Error("The total text in a single layout cannot exceed 5,000 characters.");
+  if (imageCount > 12) throw new Error("A single layout can contain at most 12 images.");
   return prepared;
 }
 
 async function pathExists(filePath, label) {
   try {
     const info = await stat(filePath);
-    if (!info.isFile()) throw new Error(label + " yolu bir dosya değil: " + filePath);
+    if (!info.isFile()) throw new Error(label + " path is not a file: " + filePath);
     return true;
   } catch (error) {
     if (error && error.code === "ENOENT") return false;
@@ -373,38 +376,38 @@ function createServer() {
   const server = new McpServer({ name: "indesign-mcp", version: VERSION });
 
   register(server, "indesign_create_layout", {
-    description: "Tek bir çağrıda en fazla 20 sayfalı tasarım oluşturur; renkli arka planlar, dikdörtgen/oval şekiller, biçimlendirilmiş metin ve yerel görseller ekler; yeni .indd dosyasına kaydeder ve isteğe bağlı PDF dışa aktarır.",
+    description: "Creates a layout of up to 20 pages in one call, with colored backgrounds, rectangles and ellipses, formatted text and local images; saves it to a new .indd file and optionally exports a PDF.",
     inputSchema: z.object({
-      width_pt: z.number().min(36).max(15552).default(595).describe("Sayfa genişliği punto; varsayılan A4"),
-      height_pt: z.number().min(36).max(15552).default(842).describe("Sayfa yüksekliği punto; varsayılan A4"),
+      width_pt: z.number().min(36).max(15552).default(595).describe("Page width in points; defaults to A4"),
+      height_pt: z.number().min(36).max(15552).default(842).describe("Page height in points; defaults to A4"),
       facing_pages: z.boolean().default(false),
-      pages: z.array(layoutPageSchema).min(1).max(20).describe("Her sayfa için arka plan ve sıralı öğeler"),
-      output_indd: z.string().trim().min(1).describe("Yeni .indd dosyasının tam Windows yolu"),
-      output_pdf: z.string().trim().min(1).optional().describe("İsteğe bağlı PDF çıktısının tam Windows yolu"),
-      overwrite_pdf: z.boolean().default(false).describe("Mevcut PDF'yi değiştirmek için açıkça true yapın"),
+      pages: z.array(layoutPageSchema).min(1).max(20).describe("Background and ordered elements for each page"),
+      output_indd: z.string().trim().min(1).describe("Absolute Windows path of the new .indd file"),
+      output_pdf: z.string().trim().min(1).optional().describe("Absolute Windows path of the optional PDF output"),
+      overwrite_pdf: z.boolean().default(false).describe("Set explicitly to true to replace an existing PDF"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
   }, async args => {
     const inddPath = await outputFile(args.output_indd, "INDD yolu");
     if (path.win32.extname(inddPath).toLowerCase() !== ".indd") {
-      throw new Error("Çıktı InDesign dosyası .indd uzantısıyla bitmeli.");
+      throw new Error("The output InDesign file must end with .indd.");
     }
     if (await pathExists(inddPath, "INDD")) {
-      throw new Error("Bu .indd dosyası zaten var; üzerine yazma engellendi. Yeni bir dosya adı seçin.");
+      throw new Error("This .indd file already exists and will not be overwritten. Choose a new file name.");
     }
 
     let pdfPath = null;
     if (args.output_pdf) {
       pdfPath = await outputFile(args.output_pdf, "PDF yolu");
       if (path.win32.extname(pdfPath).toLowerCase() !== ".pdf") {
-        throw new Error("PDF yolu .pdf uzantısıyla bitmeli.");
+        throw new Error("The PDF path must end with .pdf.");
       }
       const pdfExists = await pathExists(pdfPath, "PDF");
       if (pdfExists && !args.overwrite_pdf) {
-        throw new Error("Bu PDF zaten var. Üzerine yazmak için overwrite_pdf=true verin.");
+        throw new Error("This PDF already exists. Pass overwrite_pdf=true to replace it.");
       }
     } else if (args.overwrite_pdf) {
-      throw new Error("overwrite_pdf yalnızca output_pdf verildiğinde kullanılabilir.");
+      throw new Error("overwrite_pdf can only be used together with output_pdf.");
     }
 
     const pages = await prepareLayoutPages(args);
@@ -430,9 +433,9 @@ function createServer() {
       "  return [pageRect[0] + bounds[0], pageRect[1] + bounds[1], pageRect[0] + bounds[2], pageRect[1] + bounds[3]];",
       "}",
       "var inddFile = new File(args.outputIndd);",
-      "if (inddFile.exists) throw new Error('Bu .indd dosyası zaten var; üzerine yazma engellendi.');",
+      "if (inddFile.exists) throw new Error('This .indd file already exists and will not be overwritten.');",
       "var pdfFile = args.outputPdf ? new File(args.outputPdf) : null;",
-      "if (pdfFile && pdfFile.exists && !args.overwritePdf) throw new Error('PDF zaten var; overwrite_pdf=true gerekli.');",
+      "if (pdfFile && pdfFile.exists && !args.overwritePdf) throw new Error('The PDF already exists; overwrite_pdf=true is required.');",
       "var doc = app.documents.add();",
       "try {",
       "  doc.documentPreferences.pageWidth = String(args.widthPt) + ' pt';",
@@ -500,14 +503,14 @@ function createServer() {
       "  doc.save(inddFile);",
       "} catch (layoutError) {",
       "  try { if (doc && doc.isValid && !doc.saved) doc.close(SaveOptions.NO); } catch (closeError) {}",
-      "  throw new Error('Tasarım oluşturulamadı; kaydedilmemiş belge kapatıldı. Ayrıntı: ' + String(layoutError.message || layoutError));",
+      "  throw new Error('The layout could not be created; the unsaved document was closed. Details: ' + String(layoutError.message || layoutError));",
       "}",
       "if (pdfFile) {",
       "  try {",
-      "    if (pdfFile.exists && !args.overwritePdf) throw new Error('PDF zaten var; overwrite_pdf=true gerekli.');",
+      "    if (pdfFile.exists && !args.overwritePdf) throw new Error('The PDF already exists; overwrite_pdf=true is required.');",
       "    doc.exportFile(ExportFormat.PDF_TYPE, pdfFile, false);",
       "  } catch (pdfError) {",
-      "    throw new Error('INDD kaydedildi: ' + inddFile.fsName + '. PDF dışa aktarma başarısız: ' + String(pdfError.message || pdfError));",
+      "    throw new Error('INDD saved: ' + inddFile.fsName + '. PDF export failed: ' + String(pdfError.message || pdfError));",
       "  }",
       "}",
       "return {saved:true, indesignPath:String(inddFile.fsName), pdfPath:pdfFile ? String(pdfFile.fsName) : null, pages:args.pages.length, elementsPerPage:createdCounts, imagePaths:placedImages};",
@@ -515,7 +518,7 @@ function createServer() {
     return callInDesign(script);
   });
   register(server, "indesign_status", {
-    description: "Açık InDesign uygulamasının sürümünü ve açık belgelerini gösterir. Yalnızca zaten çalışan InDesign'a bağlanır.",
+    description: "Shows the running InDesign version and its open documents. Connects only to an InDesign instance that is already running.",
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true },
   }, async () => callInDesign(documentStatusScript()));
@@ -642,13 +645,13 @@ function createServer() {
   });
 
   register(server, "indesign_open_document", {
-    description: "Verilen tam yoldaki InDesign belgesini açar. Belge InDesign oturumunda görünür hale gelir.",
+    description: "Opens the InDesign document at the given absolute path. The document becomes visible in the InDesign session.",
     inputSchema: z.object({
-      path: z.string().trim().min(1).describe("Açılacak dosyanın tam Windows yolu"),
+      path: z.string().trim().min(1).describe("Absolute Windows path of the file to open"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false },
   }, async ({ path: requestedPath }) => {
-    const filePath = await existingFile(requestedPath, "Belge");
+    const filePath = await existingFile(requestedPath, "Document");
     return callInDesign(makeScript({ path: filePath }, [
       "var file = new File(args.path);",
       "var doc = app.open(file, true);",
@@ -657,12 +660,12 @@ function createServer() {
   });
 
   register(server, "indesign_create_document", {
-    description: "Yeni, kaydedilmemiş bir InDesign belgesi oluşturur ve etkinleştirir. Ölçüler punto cinsindendir; 612 × 792 punto Letter boyutudur.",
+    description: "Creates and activates a new, unsaved InDesign document. Measurements are in points; 612 × 792 points is US Letter.",
     inputSchema: z.object({
-      width_pt: z.number().min(36).max(15552).default(612).describe("Sayfa genişliği, punto"),
-      height_pt: z.number().min(36).max(15552).default(792).describe("Sayfa yüksekliği, punto"),
-      pages: z.number().int().min(1).max(500).default(1).describe("Sayfa sayısı"),
-      facing_pages: z.boolean().default(false).describe("Karşılıklı sayfalar"),
+      width_pt: z.number().min(36).max(15552).default(612).describe("Page width in points"),
+      height_pt: z.number().min(36).max(15552).default(792).describe("Page height in points"),
+      pages: z.number().int().min(1).max(500).default(1).describe("Number of pages"),
+      facing_pages: z.boolean().default(false).describe("Use facing pages"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false },
   }, async args => {
@@ -686,19 +689,19 @@ function createServer() {
   });
 
   register(server, "indesign_add_text_frame", {
-    description: "Etkin belgeye seçilen sayfada bir metin çerçevesi ekler. Koordinatlar sayfanın sol üst köşesine göredir ve punto cinsindendir.",
+    description: "Adds a text frame to the selected page of the active document. Coordinates are in points, relative to the page's top-left corner.",
     inputSchema: z.object({
-      page_index: z.number().int().min(0).default(0).describe("Sayfa sırası; ilk sayfa 0"),
+      page_index: z.number().int().min(0).default(0).describe("Zero-based page index"),
       top_pt: z.number().min(0),
       left_pt: z.number().min(0),
       bottom_pt: z.number().min(1),
       right_pt: z.number().min(1),
-      text: z.string().max(8000).describe("Çerçeveye yazılacak metin"),
+      text: z.string().max(8000).describe("Text to place in the frame"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
   }, async args => {
     if (args.bottom_pt <= args.top_pt || args.right_pt <= args.left_pt) {
-      throw new Error("Çerçevenin alt koordinatı üstünden, sağ koordinatı solundan büyük olmalı.");
+      throw new Error("The frame's bottom must be greater than its top, and its right greater than its left.");
     }
     return callInDesign(makeScript({
       pageIndex: args.page_index,
@@ -708,17 +711,17 @@ function createServer() {
       right: args.right_pt,
       text: args.text,
     }, [
-      "if (app.documents.length === 0) throw new Error('Önce bir belge açın veya oluşturun.');",
+      "if (app.documents.length === 0) throw new Error('Open or create a document first.');",
       "var doc = app.activeDocument;",
       "doc.viewPreferences.horizontalMeasurementUnits = MeasurementUnits.POINTS;",
       "doc.viewPreferences.verticalMeasurementUnits = MeasurementUnits.POINTS;",
       "doc.viewPreferences.rulerOrigin = RulerOrigin.PAGE_ORIGIN;",
-      "if (args.pageIndex >= doc.pages.length) throw new Error('Bu belgede istenen sayfa yok.');",
+      "if (args.pageIndex >= doc.pages.length) throw new Error('This document does not have the requested page.');",
       "var page = doc.pages.item(args.pageIndex);",
       "var pageBounds = page.bounds;",
       "var pageHeight = pageBounds[2] - pageBounds[0];",
       "var pageWidth = pageBounds[3] - pageBounds[1];",
-      "if (args.bottom > pageHeight || args.right > pageWidth) throw new Error('Metin çerçevesi belirtilen sayfanın dışına taşıyor.');",
+      "if (args.bottom > pageHeight || args.right > pageWidth) throw new Error('The text frame extends beyond the page.');",
       "var frame = page.textFrames.add();",
       "frame.geometricBounds = [pageBounds[0] + args.top, pageBounds[1] + args.left, pageBounds[0] + args.bottom, pageBounds[1] + args.right];",
       "frame.contents = args.text;",
@@ -727,31 +730,31 @@ function createServer() {
   });
 
   register(server, "indesign_save_active_document", {
-    description: "Etkin InDesign belgesini kaydeder. Yeni bir kayıt yolu verilebilir; var olan başka bir dosyanın üzerine yazılmaz.",
+    description: "Saves the active InDesign document. A new save path may be given; another existing file is never overwritten.",
     inputSchema: z.object({
-      path: z.string().trim().min(1).optional().describe("Yeni .indd kayıt yolu. Boş bırakılırsa mevcut dosyaya kaydeder."),
+      path: z.string().trim().min(1).optional().describe("New .indd save path. When omitted, saves to the current file."),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
   }, async ({ path: requestedPath }) => {
     let filePath = null;
     if (requestedPath) {
-      filePath = await outputFile(requestedPath, "Kayıt yolu");
+      filePath = await outputFile(requestedPath, "Save path");
       if (path.win32.extname(filePath).toLowerCase() !== ".indd") {
-        throw new Error("InDesign belgesini .indd uzantısıyla kaydedin.");
+        throw new Error("Save the InDesign document with the .indd extension.");
       }
     }
     return callInDesign(makeScript({ path: filePath }, [
-      "if (app.documents.length === 0) throw new Error('Kaydedilecek etkin belge yok.');",
+      "if (app.documents.length === 0) throw new Error('There is no active document to save.');",
       "var doc = app.activeDocument;",
       "if (!args.path) {",
-      "  if (!doc.saved) throw new Error('Bu belge henüz kaydedilmedi. Tam bir .indd kayıt yolu verin.');",
+      "  if (!doc.saved) throw new Error('This document has not been saved yet. Give an absolute .indd save path.');",
       "  doc.save();",
       "} else {",
       "  var target = new File(args.path);",
       "  var currentPath = null;",
       "  try { if (doc.saved) currentPath = String(doc.fullName.fsName); } catch (e) {}",
       "  if (target.exists) {",
-      "    if (!currentPath || currentPath.toLowerCase() !== target.fsName.toLowerCase()) throw new Error('Aynı adlı başka bir dosya var; üzerine yazma engellendi.');",
+      "    if (!currentPath || currentPath.toLowerCase() !== target.fsName.toLowerCase()) throw new Error('Another file with this name exists and will not be overwritten.');",
       "    doc.save();",
       "  } else {",
       "    doc.save(target);",
@@ -762,28 +765,28 @@ function createServer() {
   });
 
   register(server, "indesign_export_pdf", {
-    description: "Etkin belgeyi veya belge listesindeki numarayla belirtilen belgeyi PDF olarak dışa aktarır. Var olan dosyanın üzerine yazmak için overwrite=true gerekir.",
+    description: "Exports the active document, or the document with the given index from the document list, to PDF. Overwriting an existing file requires overwrite=true.",
     inputSchema: z.object({
-      path: z.string().trim().min(1).describe("Oluşturulacak .pdf dosyasının tam Windows yolu"),
-      document_index: z.number().int().min(0).optional().describe("indesign_status çıktısındaki belge numarası; verilmezse etkin belge"),
-      overwrite: z.boolean().default(false).describe("Hedef PDF varsa üzerine yazmaya izin ver"),
+      path: z.string().trim().min(1).describe("Absolute Windows path of the .pdf file to create"),
+      document_index: z.number().int().min(0).optional().describe("Document index from indesign_status; defaults to the active document"),
+      overwrite: z.boolean().default(false).describe("Allow replacing the target PDF if it exists"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: true },
   }, async args => {
     const filePath = await outputFile(args.path, "PDF yolu");
     if (path.win32.extname(filePath).toLowerCase() !== ".pdf") {
-      throw new Error("PDF dosya yolu .pdf uzantısıyla bitmeli.");
+      throw new Error("The PDF file path must end with .pdf.");
     }
     return callInDesign(makeScript({
       path: filePath,
       documentIndex: args.document_index === undefined ? null : args.document_index,
       overwrite: args.overwrite,
     }, [
-      "if (app.documents.length === 0) throw new Error('Dışa aktarılacak belge yok.');",
+      "if (app.documents.length === 0) throw new Error('There is no document to export.');",
       "var doc = args.documentIndex === null ? app.activeDocument : app.documents.item(args.documentIndex);",
-      "if (!doc || !doc.isValid) throw new Error('Belge bulunamadı.');",
+      "if (!doc || !doc.isValid) throw new Error('Document not found.');",
       "var target = new File(args.path);",
-      "if (target.exists && !args.overwrite) throw new Error('PDF dosyası zaten var. Üzerine yazmak için overwrite=true kullanın.');",
+      "if (target.exists && !args.overwrite) throw new Error('The PDF file already exists. Use overwrite=true to replace it.');",
       "doc.exportFile(ExportFormat.PDF_TYPE, target, false);",
       "return {name:String(doc.name), path:String(target.fsName), exported:true};",
     ].join("\n")));
