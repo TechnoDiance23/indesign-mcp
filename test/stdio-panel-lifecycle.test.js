@@ -78,7 +78,7 @@ test("panel HTTP stays open for the stdio connection and closes at EOF", async t
     await new Promise(resolve => setTimeout(resolve, 50));
     const response = await fetch(panelUrl);
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /Güvenilen JSX/u);
+    assert.match(await response.text(), /Trusted JSX/);
 
     child.stdin.end();
     const { code, signal } = await waitForExit();

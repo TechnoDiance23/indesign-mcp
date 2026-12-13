@@ -70,7 +70,7 @@ test("panel page is served for the UXP webview with a restrictive CSP", async ()
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-security-policy"), /default-src 'self'/);
   assert.equal(response.headers.get("x-frame-options"), null);
-  assert.match(await response.text(), /Güvenilen JSX/u);
+  assert.match(await response.text(), /Trusted JSX/);
 });
 
 test("pairing requires POST, exact Origin, exact Host, and JSON", async () => {

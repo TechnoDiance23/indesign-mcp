@@ -6,7 +6,7 @@ const MAX_COMMAND_TIMEOUT_MS = 120000;
 const COMMAND_TIMEOUT_GRACE_MS = 1500;
 const MAX_LATE_COMMAND_IDS = 512;
 const LATE_COMMAND_TTL_MS = 15 * 60 * 1000;
-const LATE_COMMAND_STATUS = "UXP komutu MCP süresini aştı; geciken sonuç bekleniyor.";
+const LATE_COMMAND_STATUS = "The UXP command exceeded the MCP wait time; waiting for its late result.";
 const MAX_RESULT_BODY_BYTES = 480 * 1024;
 const SUPPORTED_ACTIONS = new Set([
   "status",
@@ -19,7 +19,7 @@ const SUPPORTED_ACTIONS = new Set([
 ]);
 
 if (window.top !== window.self) {
-  document.body.textContent = "Bu paneli InDesign içinden açın.";
+  document.body.textContent = "Open this panel from inside InDesign.";
   throw new Error("The local panel UI cannot run inside a browser frame.");
 }
 
@@ -99,14 +99,16 @@ function escapeHtml(value) {
 }
 
 function renderDocument(data) {
-  documentCount.textContent = `${data.documentCount} açık`;
+  documentCount.textContent = `${Number(data.documentCount) || 0} open`;
   if (!data.activeDocument) {
-    documentCard.innerHTML = '<p class="empty-copy">Açık InDesign belgesi yok.</p>';
+    documentCard.innerHTML = '<p class="empty-copy">No InDesign document is open.</p>';
     return;
   }
   const doc = data.activeDocument;
-  const saved = doc.modified ? "Kaydedilmemiş değişiklikler" : (doc.saved ? "Kaydedildi" : "Henüz kaydedilmedi");
-  documentCard.innerHTML = `<p class="document-name">${escapeHtml(doc.name)}</p><p class="document-meta">${doc.pageCount} sayfa · ${saved} · ${doc.textFrameCount} metin çerçevesi</p>`;
+  const pageCount = Number(doc.pageCount) || 0;
+  const textFrameCount = Number(doc.textFrameCount) || 0;
+  const saved = doc.modified ? "Unsaved changes" : (doc.saved ? "Saved" : "Not saved yet");
+  documentCard.innerHTML = `<p class="document-name">${escapeHtml(doc.name)}</p><p class="document-meta">${pageCount} ${pageCount === 1 ? "page" : "pages"} · ${saved} · ${textFrameCount} ${textFrameCount === 1 ? "text frame" : "text frames"}</p>`;
 }
 
 function renderScripts(data) {
@@ -115,8 +117,8 @@ function renderScripts(data) {
   const prompt = document.createElement("option");
   prompt.value = "";
   prompt.textContent = data.configured
-    ? (currentScripts.length ? "Bir .jsx dosyası seçin" : "Güvenilen klasörde JSX yok")
-    : "Güvenilen klasör yapılandırılmadı";
+    ? (currentScripts.length ? "Choose a .jsx file" : "No JSX files in the trusted folder")
+    : "Trusted folder is not configured";
   scriptSelect.appendChild(prompt);
   for (const script of currentScripts) {
     const option = document.createElement("option");
@@ -128,10 +130,10 @@ function renderScripts(data) {
   approvalCheck.checked = false;
   approvalCheck.disabled = true;
   scriptCount.textContent = String(currentScripts.length);
-  if (!data.configured) scriptsMessage.textContent = "INDESIGN_TRUSTED_SCRIPT_DIR ayarı olmadan betik çalıştırma kapalıdır.";
+  if (!data.configured) scriptsMessage.textContent = "Script execution is disabled until INDESIGN_TRUSTED_SCRIPT_DIR is set.";
   else if (data.error) scriptsMessage.textContent = data.error;
-  else if (currentScripts.length === 0) scriptsMessage.textContent = "Bu klasörde çalıştırılabilir .jsx dosyası bulunamadı.";
-  else scriptsMessage.textContent = "Yalnız listeden seçtiğiniz ve açıkça onayladığınız dosya çalıştırılabilir.";
+  else if (currentScripts.length === 0) scriptsMessage.textContent = "No runnable .jsx files were found in this folder.";
+  else scriptsMessage.textContent = "Only the file you select from this list and explicitly approve can run.";
   updateRunButton();
 }
 
@@ -144,7 +146,7 @@ async function loadScripts() {
 }
 
 async function apiRequest(path, options = {}) {
-  if (!panelToken) throw new Error("Önce bu paneli yerel MCP API'siyle eşleştirin.");
+  if (!panelToken) throw new Error("Pair this panel with the local MCP API first.");
   const requestPath = path.startsWith("/api/") ? path : `${API}${path}`;
   const response = await fetch(requestPath, {
     ...options,
@@ -247,7 +249,7 @@ async function acknowledgeLateCommand(id, payload) {
     updateRunButton();
     if (lateCommandIds.size === 0) setBridgeStatus("", "");
   } catch (error) {
-    setBridgeStatus("error", `Geç gelen UXP sonucu MCP'ye gönderilemedi: ${error.message}. UXP bağlantısı açık.`);
+    setBridgeStatus("error", `Could not deliver a late UXP result to MCP: ${error.message}. The UXP connection is still open.`);
   }
 }
 
@@ -259,7 +261,7 @@ async function finishCommand(id, payload) {
     await postCommandResult(id, payload);
     if (lateCommandIds.size === 0) setBridgeStatus("", "");
   } catch (error) {
-    setBridgeStatus("error", `UXP komut sonucu MCP'ye gönderilemedi: ${error.message}. UXP bağlantısı açık; MCP isteği zaman aşımına uğrayabilir.`);
+    setBridgeStatus("error", `Could not deliver the UXP command result to MCP: ${error.message}. The UXP connection is still open; the MCP request may time out.`);
   } finally {
     schedulePoll();
   }
@@ -273,7 +275,7 @@ async function pollBridgeQueue() {
     if (lateCommandIds.size === 0) setBridgeStatus("", "");
     if (!command) return;
     if (typeof command.id !== "string" || command.id.length < 1 || command.id.length > 128) {
-      throw new Error("UXP komut kuyruğu geçersiz bir komut kimliği döndürdü.");
+      throw new Error("The UXP command queue returned an invalid command ID.");
     }
     let watchdogMs;
     try {
@@ -285,12 +287,12 @@ async function pollBridgeQueue() {
     }
     if (!SUPPORTED_ACTIONS.has(command.action) || !command.input || typeof command.input !== "object" || Array.isArray(command.input)) {
       activeCommandId = command.id;
-      await finishCommand(command.id, { ok: false, error: "Kuyruktaki UXP komutu bu panel tarafından desteklenmiyor." });
+      await finishCommand(command.id, { ok: false, error: "This panel does not support the queued UXP command." });
       return;
     }
     if (!window.uxpHost || typeof window.uxpHost.postMessage !== "function") {
       activeCommandId = command.id;
-      await finishCommand(command.id, { ok: false, error: "UXP mesaj köprüsü kullanılamıyor." });
+      await finishCommand(command.id, { ok: false, error: "The UXP message bridge is unavailable." });
       return;
     }
 
@@ -310,10 +312,10 @@ async function pollBridgeQueue() {
       connected = false;
       panelToken = "";
       clearActiveCommand();
-      setConnection("error", "Yerel panel belirteci sona erdi. Yeniden bağlanmak için eşleştirin.");
+      setConnection("error", "The local panel token is no longer valid. Refresh to pair again.");
       updateRunButton();
     } else {
-      setBridgeStatus("error", error.message || "Yerel UXP komut kuyruğu kullanılamıyor.");
+      setBridgeStatus("error", error.message || "The local UXP command queue is unavailable.");
     }
   } finally {
     polling = false;
@@ -324,16 +326,16 @@ async function pollBridgeQueue() {
 
 function requestNativeStatus() {
   if (!window.uxpHost || typeof window.uxpHost.postMessage !== "function") {
-    throw new Error("UXP mesaj köprüsü kullanılamıyor. Paneli InDesign'dan yeniden yükleyin.");
+    throw new Error("The UXP message bridge is unavailable. Reload the panel from InDesign.");
   }
   connected = false;
   updateRunButton();
-  setConnection("pending", "InDesign UXP ana bilgisayarı bekleniyor…");
+  setConnection("pending", "Waiting for the InDesign UXP host…");
   window.uxpHost.postMessage({ type: "uxp:hello" });
   if (handshakeTimer) clearTimeout(handshakeTimer);
   handshakeTimer = setTimeout(() => {
     if (!connected) {
-      setConnection("error", "InDesign UXP ana bilgisayarı yanıt vermedi.");
+      setConnection("error", "The InDesign UXP host did not respond.");
       updateRunButton();
     }
   }, 10000);
@@ -347,10 +349,10 @@ window.addEventListener("message", event => {
   if (message.type === "uxp:ready") {
     if (handshakeTimer) clearTimeout(handshakeTimer);
     connected = true;
-    setConnection("live", "InDesign UXP köprüsü hazır");
+    setConnection("live", "InDesign UXP bridge ready");
     renderDocument(message.status || { documentCount: 0, activeDocument: null });
     updateRunButton();
-    bridgeInfo.textContent = "Yerel MCP kuyruğundan belgeyi inceleme, metin çerçevesi okuma/değiştirme, çerçeve oluşturma ve paragraf stili listeleme/uygulama işlemleri kullanılabilir.";
+    bridgeInfo.textContent = "The local MCP queue can inspect documents, read and replace text-frame contents, create text frames, and list or apply paragraph styles.";
     setBridgeStatus("", "");
     schedulePoll(0);
     return;
@@ -358,7 +360,7 @@ window.addEventListener("message", event => {
 
   if (message.type === "uxp:error") {
     connected = false;
-    setConnection("error", message.error || "InDesign UXP etkin belgeyi okuyamadı.");
+    setConnection("error", message.error || "InDesign UXP could not read the active document.");
     updateRunButton();
     return;
   }
@@ -366,7 +368,7 @@ window.addEventListener("message", event => {
   if (message.type === "uxp:command-result") {
     const result = message.ok === true
       ? { ok: true, result: message.result }
-      : { ok: false, error: String(message.error || "InDesign UXP komutu başarısız oldu.") };
+      : { ok: false, error: String(message.error || "The InDesign UXP command failed.") };
     if (activeCommandId === message.id) finishCommand(message.id, result);
     else if (hasLateCommand(message.id)) acknowledgeLateCommand(message.id, result);
   }
@@ -378,13 +380,13 @@ async function pairAndRefresh() {
   panelToken = "";
   clearActiveCommand();
   if (pollTimer) clearTimeout(pollTimer);
-  setConnection("pending", "Yerel MCP API'siyle eşleştiriliyor…");
+  setConnection("pending", "Pairing with the local MCP API…");
   setRunStatus("", "");
   approvalCheck.checked = false;
   updateRunButton();
   documentCount.textContent = "—";
-  documentCard.innerHTML = '<p class="empty-copy">InDesign UXP ana bilgisayarı bekleniyor.</p>';
-  bridgeInfo.textContent = "Yerel köprü yalnız bu panel InDesign içinde açıkken kullanılabilir.";
+  documentCard.innerHTML = '<p class="empty-copy">Waiting for the InDesign UXP host.</p>';
+  bridgeInfo.textContent = "The local bridge works only while this panel is open inside InDesign.";
   setBridgeStatus("", "");
   try {
     const response = await fetch(`${API}/pair`, {
@@ -402,9 +404,9 @@ async function pairAndRefresh() {
     panelToken = "";
     paired = false;
     connected = false;
-    setConnection("error", error.message || "Yerel MCP panel API'si kullanılamıyor.");
+    setConnection("error", error.message || "The local MCP panel API is unavailable.");
     documentCount.textContent = "—";
-    documentCard.innerHTML = '<p class="empty-copy">MCP sunucusunu başlatıp isteğe bağlı yerel panel API'sini etkinleştirin.</p>';
+    documentCard.innerHTML = '<p class="empty-copy">Start the MCP server and enable its optional local panel API.</p>';
     renderScripts({ configured: false, scripts: [] });
   }
 }
@@ -416,16 +418,16 @@ async function runSelectedScript() {
   running = true;
   if (pollTimer) clearTimeout(pollTimer);
   updateRunButton();
-  setRunStatus("pending", `Çalıştırılıyor: ${scriptSelect.value}`);
+  setRunStatus("pending", `Running: ${scriptSelect.value}`);
   try {
     const result = await apiRequest("/scripts/run", {
       method: "POST",
       body: JSON.stringify({ script_path: scriptSelect.value, confirm: true }),
     });
-    setRunStatus("live", `Başarıyla çalıştırıldı: ${result.script_path}`);
+    setRunStatus("live", `Finished: ${result.script_path}`);
     approvalCheck.checked = false;
   } catch (error) {
-    setRunStatus("error", error.message || "Betik çalıştırılamadı.");
+    setRunStatus("error", error.message || "The script could not be run.");
   } finally {
     running = false;
     updateRunButton();
