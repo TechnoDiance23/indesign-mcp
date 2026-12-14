@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { startOptionalPanelHttpServer } from "./panel-http.js";
@@ -13,77 +11,32 @@ import {
   assertFilePrefix,
   assertFrameBounds,
   assertPlaceableImage,
+  DOCUMENT_INFO_LIMITS,
   exportPageImagesInputSchema,
+  findReplaceTextInputSchema,
+  getDocumentInfoInputSchema,
   MAX_EXPORT_PAGES,
   pageImageFileName,
   pageImageFileNameScript,
   parsePageRange,
   parseStylePath,
   placeImageInputSchema,
+  prepareFindReplace,
 } from "./com-tools.js";
+import {
+  activeDocumentStatusScript,
+  callInDesign,
+  documentStatusScript,
+  makeScript,
+  requireWindows,
+  resolveDocumentScript,
+} from "./com-bridge.js";
+import { createDefaultDiagnosticDeps, runDiagnostics } from "./diagnose.js";
 import { VERSION } from "./version.js";
 import * as z from "zod/v4";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BRIDGE = path.join(ROOT, "bridge", "indesign.ps1");
-const POWERSHELL = process.env.POWERSHELL_EXE || "powershell.exe";
-// The payload travels over the PowerShell process's standard input, so it is
-// no longer bound by the 32,767-character Windows command-line limit. This cap
-// only guards against runaway requests.
-const MAX_BRIDGE_PAYLOAD = 4 * 1024 * 1024;
-// A COM call that never returns (for example because InDesign shows a modal
-// dialog) would otherwise block every later COM tool call, because calls are
-// serialized. The default leaves ample room for large layouts and PDF export.
-const DEFAULT_BRIDGE_TIMEOUT_MS = 10 * 60_000;
-const MIN_BRIDGE_TIMEOUT_MS = 1_000;
-const MAX_BRIDGE_TIMEOUT_MS = 60 * 60_000;
-const WINDOWS = process.platform === "win32";
 const uxpBridgeQueue = createUxpBridgeQueue();
 let panelHttpServer = null;
-
-function jsLiteral(value) {
-  return JSON.stringify(value)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-}
-
-function makeScript(args, body) {
-  return [
-    "(function(args) {",
-    "  function json(value) {",
-    "    if (value === null || typeof value === 'undefined') return 'null';",
-    "    var type = typeof value;",
-    "    if (type === 'string') {",
-    "      return '\"' + String(value).replace(/[\\\\\"\\x00-\\x1f]/g, function(ch) {",
-    "        var map = {'\\\\':'\\\\\\\\', '\"':'\\\\\"', '\\b':'\\\\b', '\\f':'\\\\f', '\\n':'\\\\n', '\\r':'\\\\r', '\\t':'\\\\t'};",
-    "        if (map[ch]) return map[ch];",
-    "        var code = ch.charCodeAt(0).toString(16);",
-    "        return '\\\\u' + ('0000' + code).slice(-4);",
-    "      }) + '\"';",
-    "    }",
-    "    if (type === 'number') return isFinite(value) ? String(value) : 'null';",
-    "    if (type === 'boolean') return value ? 'true' : 'false';",
-    "    if (value instanceof Array) {",
-    "      var items = [];",
-    "      for (var i = 0; i < value.length; i++) items.push(json(value[i]));",
-    "      return '[' + items.join(',') + ']';",
-    "    }",
-    "    if (type === 'object') {",
-    "      var pairs = [];",
-    "      for (var key in value) {",
-    "        if (Object.prototype.hasOwnProperty.call(value, key)) pairs.push(json(key) + ':' + json(value[key]));",
-    "      }",
-    "      return '{' + pairs.join(',') + '}';",
-    "    }",
-    "    return 'null';",
-    "  }",
-    "  var result = (function(args) {",
-    body,
-    "  })(args);",
-    "  return json(result);",
-    "})(" + jsLiteral(args) + ");",
-  ].join("\n");
-}
 
 function textResult(value) {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
@@ -92,12 +45,6 @@ function textResult(value) {
 function toolError(error) {
   const message = error instanceof Error ? error.message : String(error);
   return { isError: true, content: [{ type: "text", text: message }] };
-}
-
-function requireWindows() {
-  if (!WINDOWS) {
-    throw new Error("This server runs on Windows only and works with desktop InDesign for Windows.");
-  }
 }
 
 function absoluteWindowsPath(value, label) {
@@ -130,34 +77,6 @@ async function outputFile(value, label) {
     throw new Error("The folder for the " + label + " was not found: " + path.win32.dirname(normalized));
   }
   return normalized;
-}
-
-/** Read INDESIGN_BRIDGE_TIMEOUT_MS, falling back to the default for unset or invalid values. */
-function bridgeTimeoutMs(value = process.env.INDESIGN_BRIDGE_TIMEOUT_MS) {
-  if (value === undefined || String(value).trim() === "") return DEFAULT_BRIDGE_TIMEOUT_MS;
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < MIN_BRIDGE_TIMEOUT_MS || parsed > MAX_BRIDGE_TIMEOUT_MS) {
-    return DEFAULT_BRIDGE_TIMEOUT_MS;
-  }
-  return parsed;
-}
-
-function cancelledError() {
-  return new Error("The request was cancelled before InDesign started processing it; nothing was sent to InDesign.");
-}
-
-let bridgeQueue = Promise.resolve();
-
-function callInDesign(script, { connectExistingOnly = false, signal } = {}) {
-  const start = () => {
-    // A request cancelled by the MCP client while it waited for an earlier
-    // COM call must not run later.
-    if (signal?.aborted) throw cancelledError();
-    return runBridge(script, { connectExistingOnly });
-  };
-  const execution = bridgeQueue.then(start, start);
-  bridgeQueue = execution.then(() => undefined, () => undefined);
-  return execution;
 }
 
 function uxpPanelReadyState() {
@@ -222,77 +141,6 @@ function validateUxpBounds(bounds) {
   }
 }
 
-async function runBridge(script, { connectExistingOnly = false } = {}) {
-  requireWindows();
-  const payload = Buffer.from(JSON.stringify({ script, connectExistingOnly }), "utf8").toString("base64");
-  if (payload.length > MAX_BRIDGE_PAYLOAD) {
-    throw new Error("The request is too large. Shorten the text and try again.");
-  }
-
-  const timeoutMs = bridgeTimeoutMs();
-  return await new Promise((resolve, reject) => {
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const child = spawn(
-      POWERSHELL,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-STA",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        BRIDGE,
-      ],
-      { cwd: ROOT, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
-    );
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, timeoutMs);
-    child.stdin.on("error", () => {});
-    child.stdin.end(payload + "\n", "ascii");
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", chunk => { stdout += chunk; });
-    child.stderr.on("data", chunk => { stderr += chunk; });
-    child.on("error", error => {
-      clearTimeout(timer);
-      reject(new Error("Could not start PowerShell: " + error.message));
-    });
-    child.on("close", code => {
-      clearTimeout(timer);
-      if (timedOut) {
-        reject(new Error(
-          "The InDesign bridge did not finish within " + timeoutMs + " ms and was stopped. " +
-          "InDesign may still be busy (for example, showing a dialog) and the operation may still complete; " +
-          "check InDesign before retrying. Adjust INDESIGN_BRIDGE_TIMEOUT_MS if large jobs need more time.",
-        ));
-        return;
-      }
-      if (code !== 0) {
-        const errorLine = stdout.trim();
-        if (errorLine.startsWith("MCP_ERROR:")) {
-          const message = Buffer.from(errorLine.slice("MCP_ERROR:".length), "base64").toString("utf8");
-          reject(new Error(message || "The InDesign operation failed."));
-          return;
-        }
-        const detail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-4).join("\n");
-        reject(new Error(detail || ("The PowerShell bridge exited with code " + code + ".")));
-        return;
-      }
-      try {
-        const raw = Buffer.from(stdout.trim(), "base64").toString("utf8");
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error("Could not read the InDesign response. Check the InDesign version and the COM connection."));
-      }
-    });
-  });
-}
-
 function register(server, name, config, handler) {
   server.registerTool(name, config, async (args, ctx) => {
     try {
@@ -301,30 +149,6 @@ function register(server, name, config, handler) {
       return toolError(error);
     }
   });
-}
-
-function documentStatusScript() {
-  return makeScript({}, [
-    "var docs = [];",
-    "for (var i = 0; i < app.documents.length; i++) {",
-    "  var doc = app.documents.item(i);",
-    "  var savedPath = null;",
-    "  try { if (doc.saved) savedPath = String(doc.fullName.fsName); } catch (e) {}",
-    "  docs.push({index:i, name:String(doc.name), saved:Boolean(doc.saved), path:savedPath, pages:doc.pages.length});",
-    "}",
-    "return {application:String(app.name), version:String(app.version), documentCount:app.documents.length, documents:docs};",
-  ].join("\n"));
-}
-
-function activeDocumentStatusScript() {
-  return makeScript({}, [
-    "var activeDocument = null;",
-    "if (app.documents.length > 0) {",
-    "  var doc = app.activeDocument;",
-    "  activeDocument = {name:String(doc.name), saved:Boolean(doc.saved), pages:doc.pages.length};",
-    "}",
-    "return {application:String(app.name), version:String(app.version), documentCount:app.documents.length, activeDocument:activeDocument};",
-  ].join("\n"));
 }
 
 function trustedScriptExecutionScript(filePath, relativePath) {
@@ -433,20 +257,6 @@ async function existingFolder(value, label) {
   if (!info.isDirectory()) throw new Error(label + " must be a folder: " + normalized);
   return normalized;
 }
-
-// Shared ExtendScript prologue: resolve the active document, or the document
-// at args.documentIndex (an index from indesign_status) when it is not null.
-const resolveDocumentScript = [
-  "if (app.documents.length === 0) throw new Error('There is no open document. Open or create a document first.');",
-  "var doc;",
-  "if (args.documentIndex === null) {",
-  "  doc = app.activeDocument;",
-  "} else {",
-  "  if (args.documentIndex >= app.documents.length) throw new Error('There is no document with index ' + args.documentIndex + '; ' + app.documents.length + ' document(s) are open. Check indesign_status.');",
-  "  doc = app.documents.item(args.documentIndex);",
-  "}",
-  "if (!doc || !doc.isValid) throw new Error('Document not found.');",
-].join("\n");
 
 async function pathExists(filePath, label) {
   try {
@@ -606,8 +416,14 @@ function createServer() {
   register(server, "indesign_status", {
     description: "Shows the running InDesign version and its open documents. Connects only to an InDesign instance that is already running.",
     inputSchema: z.object({}),
-    annotations: { readOnlyHint: true },
-  }, async (args, signal) => callInDesign(documentStatusScript(), { signal }));
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  }, async (args, signal) => callInDesign(documentStatusScript(), { connectExistingOnly: true, signal }));
+
+  register(server, "indesign_diagnose", {
+    description: "Checks whether this machine can run the InDesign tools and explains how to fix each problem: Windows, Node.js, PowerShell, the bridge scripts, InDesign's COM registration, whether InDesign is running and reachable, its version, the trusted script folder, the UXP panel API and the bridge timeout. Read-only; it never starts InDesign and works on any platform.",
+    inputSchema: z.object({}).strict(),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  }, async () => runDiagnostics(createDefaultDiagnosticDeps({ panelState: async () => uxpPanelReadyState() }), { context: "mcp" }));
 
   register(server, "indesign_uxp_status", {
     description: "Reports whether the opt-in local UXP bridge is configured, listening, and connected to a loaded InDesign panel, then reads active-document metadata through UXP when the panel is online. This tool does not use COM or launch InDesign.",
@@ -1100,6 +916,193 @@ function createServer() {
       "}",
       "return {frameId:args.frameId, style:String(style.name), stylePath:args.stylePath, paragraphCount:paragraphCount, clearedOverrides:args.clearOverrides};",
     ].join("\n")), { signal });
+  });
+
+  register(server, "indesign_get_document_info", {
+    description: "Reads a summary of the active document, or of the document with the given index from indesign_status: name, saved and modified state, page count, page size in points, facing pages, text frames (id, page index, bounds in points relative to the page's top-left corner, the first 80 characters, overflow and lock state), placed graphics and their link status, paragraph and character style paths, and fonts used. Lists are capped and marked truncated. Read-only; connects only to a running InDesign.",
+    inputSchema: getDocumentInfoInputSchema,
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  }, async (args, signal) => callInDesign(makeScript({
+    documentIndex: args.document_index === undefined ? null : args.document_index,
+    limits: DOCUMENT_INFO_LIMITS,
+  }, [
+    "function round(value) { return Math.round(Number(value) * 1000) / 1000; }",
+    "function preview(value, max) {",
+    "  var text = String(value).replace(/\\r/g, '\\n');",
+    "  return text.length > max ? text.substring(0, max) : text;",
+    "}",
+    "function enumName(value, names, enumeration) {",
+    "  for (var n = 0; n < names.length; n++) {",
+    "    try { if (value == enumeration[names[n]]) return names[n]; } catch (e) {}",
+    "  }",
+    "  return String(value);",
+    "}",
+    "function placement(item) {",
+    "  var result = {pageIndex:null, onMasterPage:false, onPasteboard:true, boundsPt:null};",
+    "  var page = null;",
+    "  try { page = item.parentPage; } catch (e1) { page = null; }",
+    "  var bounds = item.geometricBounds;",
+    "  if (page && page.isValid) {",
+    "    result.onPasteboard = false;",
+    "    var masterPage = false;",
+    "    try { masterPage = String(page.parent.constructor.name) === 'MasterSpread'; } catch (e2) {}",
+    "    result.onMasterPage = masterPage;",
+    "    if (!masterPage) { try { result.pageIndex = Number(page.documentOffset); } catch (e3) {} }",
+    "    var pageBounds = page.bounds;",
+    "    result.boundsPt = [round(bounds[0] - pageBounds[0]), round(bounds[1] - pageBounds[1]), round(bounds[2] - pageBounds[0]), round(bounds[3] - pageBounds[1])];",
+    "  } else {",
+    "    result.boundsPt = [round(bounds[0]), round(bounds[1]), round(bounds[2]), round(bounds[3])];",
+    "  }",
+    "  return result;",
+    "}",
+    "function stylePath(style, groupType) {",
+    "  var parts = [String(style.name)];",
+    "  var parent = style.parent;",
+    "  for (var depth = 0; depth < 20 && parent; depth++) {",
+    "    if (String(parent.constructor.name) !== groupType) break;",
+    "    parts.unshift(String(parent.name));",
+    "    parent = parent.parent;",
+    "  }",
+    "  return parts.join('/');",
+    "}",
+    "function styleList(styles, groupType, limit) {",
+    "  var names = [];",
+    "  for (var s = 0; s < styles.length && names.length < limit; s++) names.push(stylePath(styles[s], groupType));",
+    "  return {total:styles.length, truncated:styles.length > limit, names:names};",
+    "}",
+    resolveDocumentScript,
+    "var limits = args.limits;",
+    "var previousUnit = app.scriptPreferences.measurementUnit;",
+    "app.scriptPreferences.measurementUnit = MeasurementUnits.POINTS;",
+    "try {",
+    "  var docPath = null;",
+    "  try { if (doc.saved) docPath = String(doc.fullName.fsName); } catch (e4) {}",
+    "  var isActive = false;",
+    "  try {",
+    "    var active = app.activeDocument;",
+    "    var activePath = null;",
+    "    try { if (active.saved) activePath = String(active.fullName.fsName); } catch (e5) {}",
+    "    isActive = String(active.name) === String(doc.name) && activePath === docPath;",
+    "  } catch (e6) {}",
+    "  var frames = [];",
+    "  var frameTotal = 0;",
+    "  var allItems = doc.allPageItems;",
+    "  for (var i = 0; i < allItems.length; i++) {",
+    "    var item = allItems[i];",
+    "    if (String(item.constructor.name) !== 'TextFrame') continue;",
+    "    frameTotal++;",
+    "    if (frames.length >= limits.textFrames) continue;",
+    "    var where = placement(item);",
+    "    var layerLocked = false;",
+    "    try { layerLocked = Boolean(item.itemLayer.locked); } catch (e7) {}",
+    "    frames.push({id:Number(item.id), pageIndex:where.pageIndex, onMasterPage:where.onMasterPage, onPasteboard:where.onPasteboard,",
+    "      boundsPt:where.boundsPt, textPreview:preview(item.contents, limits.textPreviewChars), textLength:String(item.contents).length,",
+    "      overflows:Boolean(item.overflows), locked:Boolean(item.locked), layerLocked:layerLocked});",
+    "  }",
+    "  var graphics = [];",
+    "  var allGraphics = doc.allGraphics;",
+    "  var linkStatuses = ['NORMAL', 'LINK_OUT_OF_DATE', 'LINK_MISSING', 'LINK_EMBEDDED', 'LINK_INACCESSIBLE'];",
+    "  for (var g = 0; g < allGraphics.length && graphics.length < limits.graphics; g++) {",
+    "    var graphic = allGraphics[g];",
+    "    var graphicPlace = placement(graphic);",
+    "    var link = null;",
+    "    try { link = graphic.itemLink; } catch (e8) { link = null; }",
+    "    var hasLink = false;",
+    "    try { hasLink = Boolean(link && link.isValid); } catch (e9) {}",
+    "    graphics.push({id:Number(graphic.id), type:String(graphic.constructor.name), pageIndex:graphicPlace.pageIndex, onMasterPage:graphicPlace.onMasterPage,",
+    "      fileName:hasLink ? String(link.name) : null, linkStatus:hasLink ? enumName(link.status, linkStatuses, LinkStatus) : 'NO_LINK'});",
+    "  }",
+    "  var fonts = [];",
+    "  var fontStatuses = ['INSTALLED', 'NOT_AVAILABLE', 'FAUXED', 'SUBSTITUTED', 'UNKNOWN'];",
+    "  var docFonts = doc.fonts;",
+    "  for (var f = 0; f < docFonts.length && fonts.length < limits.fonts; f++) {",
+    "    var font = docFonts.item(f);",
+    "    var fontName;",
+    "    try { fontName = String(font.fontFamily) + ' ' + String(font.fontStyleName); } catch (e10) { fontName = String(font.name).replace(/\\t/g, ' '); }",
+    "    fonts.push({name:fontName, status:enumName(font.status, fontStatuses, FontStatus)});",
+    "  }",
+    "  return {",
+    "    documentName:String(doc.name), isActive:isActive, saved:Boolean(doc.saved), modified:Boolean(doc.modified), path:docPath,",
+    "    pageCount:doc.pages.length,",
+    "    pageSizePt:{width:round(doc.documentPreferences.pageWidth), height:round(doc.documentPreferences.pageHeight)},",
+    "    facingPages:Boolean(doc.documentPreferences.facingPages),",
+    "    textFrames:{total:frameTotal, truncated:frameTotal > frames.length, items:frames},",
+    "    graphics:{total:allGraphics.length, truncated:allGraphics.length > graphics.length, items:graphics},",
+    "    paragraphStyles:styleList(doc.allParagraphStyles, 'ParagraphStyleGroup', limits.paragraphStyles),",
+    "    characterStyles:styleList(doc.allCharacterStyles, 'CharacterStyleGroup', limits.characterStyles),",
+    "    fonts:{total:docFonts.length, truncated:docFonts.length > fonts.length, items:fonts}",
+    "  };",
+    "} finally {",
+    "  app.scriptPreferences.measurementUnit = previousUnit;",
+    "}",
+  ].join("\n")), { connectExistingOnly: true, signal }));
+
+  register(server, "indesign_find_replace_text", {
+    description: "Finds plain text (not GREP) in the active document, or in the document with the given index from indesign_status, and by default only counts the matches (dry_run=true). With dry_run=false and a replace value it changes every match. Options: case_sensitive, whole_word, include_locked (locked layers and stories; default false). Hidden layers and master pages are not searched. InDesign's Find/Change fields and options are reset or restored afterwards. Returns the match count and the changed count.",
+    inputSchema: findReplaceTextInputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async (args, signal) => {
+    const prepared = prepareFindReplace(args);
+    const result = await callInDesign(makeScript({
+      documentIndex: args.document_index === undefined ? null : args.document_index,
+      find: prepared.find,
+      replace: prepared.replace,
+      dryRun: args.dry_run,
+      caseSensitive: args.case_sensitive,
+      wholeWord: args.whole_word,
+      includeLocked: args.include_locked,
+    }, [
+      resolveDocumentScript,
+      "var options = app.findChangeTextOptions;",
+      "var optionNames = ['caseSensitive', 'wholeWord', 'includeLockedLayersForFind', 'includeLockedStoriesForFind', 'includeHiddenLayers', 'includeMasterPages', 'includeFootnotes'];",
+      "var savedOptions = {};",
+      "for (var o = 0; o < optionNames.length; o++) {",
+      "  try { savedOptions[optionNames[o]] = options[optionNames[o]]; } catch (readError) {}",
+      "}",
+      "var matchCount = 0;",
+      "var changedCount = 0;",
+      "var failure = null;",
+      "var notRestored = [];",
+      "app.findTextPreferences = NothingEnum.NOTHING;",
+      "app.changeTextPreferences = NothingEnum.NOTHING;",
+      "try {",
+      "  options.caseSensitive = args.caseSensitive;",
+      "  options.wholeWord = args.wholeWord;",
+      "  options.includeLockedLayersForFind = args.includeLocked;",
+      "  options.includeLockedStoriesForFind = args.includeLocked;",
+      "  options.includeHiddenLayers = false;",
+      "  options.includeMasterPages = false;",
+      "  try { options.includeFootnotes = true; } catch (footnoteError) {}",
+      "  app.findTextPreferences.findWhat = args.find;",
+      "  matchCount = doc.findText().length;",
+      "  if (!args.dryRun && matchCount > 0) {",
+      "    app.changeTextPreferences.changeTo = args.replace;",
+      "    changedCount = doc.changeText().length;",
+      "  }",
+      "} catch (error) {",
+      "  failure = error;",
+      "} finally {",
+      "  try { app.findTextPreferences = NothingEnum.NOTHING; } catch (r1) { notRestored.push('findTextPreferences'); }",
+      "  try { app.changeTextPreferences = NothingEnum.NOTHING; } catch (r2) { notRestored.push('changeTextPreferences'); }",
+      "  for (var r = 0; r < optionNames.length; r++) {",
+      "    if (!savedOptions.hasOwnProperty(optionNames[r])) continue;",
+      "    try { options[optionNames[r]] = savedOptions[optionNames[r]]; } catch (r3) { notRestored.push(optionNames[r]); }",
+      "  }",
+      "}",
+      "var restoreNote = notRestored.length > 0 ? 'These Find/Change settings could not be restored: ' + notRestored.join(', ') + '.' : null;",
+      "if (failure) {",
+      "  var state = args.dryRun ? 'Nothing was changed. ' : 'Some matches may already have been changed; check the document before retrying. ';",
+      "  throw new Error('Find/Change failed. ' + state + 'Details: ' + String(failure.message || failure) + (restoreNote ? ' ' + restoreNote : ''));",
+      "}",
+      "return {documentName:String(doc.name), dryRun:args.dryRun, matchCount:matchCount, changedCount:changedCount,",
+      "  unchangedCount:args.dryRun ? matchCount : matchCount - changedCount, preferencesRestored:notRestored.length === 0, warning:restoreNote};",
+    ].join("\n")), { connectExistingOnly: true, signal });
+    return {
+      find: args.find,
+      ...(args.dry_run ? {} : { replace: args.replace }),
+      options: { caseSensitive: args.case_sensitive, wholeWord: args.whole_word, includeLocked: args.include_locked },
+      ...result,
+    };
   });
 
   return server;

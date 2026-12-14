@@ -62,3 +62,27 @@ for (const powershell of available) {
     assert.match(message, /did not receive a valid script/);
   });
 }
+
+const diagnoseProbe = fileURLToPath(new URL("../bridge/diagnose.ps1", import.meta.url));
+
+for (const powershell of available) {
+  test(`${powershell}: the read-only diagnose probe reports PowerShell, COM ProgIDs and process count`, () => {
+    // Same switches as src/com-bridge.js (pwsh supports -STA only on Windows); the probe takes no input.
+    const sta = process.platform === "win32" ? ["-STA"] : [];
+    const result = spawnSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", ...sta, "-ExecutionPolicy", "Bypass", "-File", diagnoseProbe], {
+      input: "ignored input",
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const line = result.stdout.trim();
+    assert.ok(line.startsWith("MCP_DIAGNOSE:"), line);
+    const report = JSON.parse(Buffer.from(line.slice("MCP_DIAGNOSE:".length), "base64").toString("utf8"));
+    assert.match(report.psVersion, /^\d+\.\d+/);
+    assert.equal(typeof report.is64BitProcess, "boolean");
+    assert.equal(typeof report.indesignProcessCount, "number");
+    // Windows PowerShell 5.1 may collapse a one-element array; the server accepts both shapes.
+    assert.ok(Array.isArray(report.progIds) || typeof report.progIds === "string");
+    assert.equal(report.registryAvailable, process.platform === "win32");
+    for (const progId of [].concat(report.progIds)) assert.match(progId, /^InDesign\.Application(\.\d{4})?$/);
+  });
+}

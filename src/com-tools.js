@@ -144,3 +144,68 @@ export const applyParagraphStyleInputSchema = z.object({
     .describe('Existing paragraph style name, or "Group/Style" for a style inside a style group'),
   clear_overrides: z.boolean().default(false).describe("Also remove local formatting overrides; defaults to keeping them"),
 }).strict();
+
+/** Caps for indesign_get_document_info, so a large document cannot flood the client. */
+export const DOCUMENT_INFO_LIMITS = Object.freeze({
+  textFrames: 200,
+  graphics: 200,
+  paragraphStyles: 300,
+  characterStyles: 300,
+  fonts: 100,
+  textPreviewChars: 80,
+});
+
+const documentIndexSchema = z.number().int().min(0).optional()
+  .describe("Document index from indesign_status; defaults to the active document");
+
+export const getDocumentInfoInputSchema = z.object({
+  document_index: documentIndexSchema,
+}).strict();
+
+// InDesign's Find/Change fields are kept short on purpose; 255 characters is a
+// conservative cap that is well inside what the Find/Change dialog accepts.
+export const MAX_FIND_REPLACE_LENGTH = 255;
+
+export const findReplaceTextInputSchema = z.object({
+  find: z.string().min(1).max(MAX_FIND_REPLACE_LENGTH)
+    .describe("Plain text to find (not GREP); 1-255 characters. A line break matches a paragraph break"),
+  replace: z.string().max(MAX_FIND_REPLACE_LENGTH).optional()
+    .describe("Replacement text, 0-255 characters; required when dry_run is false (an empty string deletes the matches)"),
+  case_sensitive: z.boolean().default(false),
+  whole_word: z.boolean().default(false),
+  include_locked: z.boolean().default(false)
+    .describe("Also search locked layers and locked stories; text that InDesign cannot change there is counted but left unchanged"),
+  dry_run: z.boolean().default(true).describe("true (default) only counts matches; false replaces them"),
+  document_index: documentIndexSchema,
+}).strict();
+
+/**
+ * Convert plain text to InDesign's text Find/Change syntax, where "^" starts a
+ * metacharacter (^p paragraph break, ^t tab, ^^ caret). Carets are escaped so
+ * they match literally; line breaks become ^p and tabs ^t. Other control
+ * characters are rejected because they have no plain-text meaning.
+ */
+export function toInDesignFindText(text) {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(text)) {
+    throw new Error("Find and replace text cannot contain control characters other than tabs and line breaks.");
+  }
+  return text.replace(/\^/gu, "^^").replace(/\r\n|\r|\n/gu, "^p").replace(/\t/gu, "^t");
+}
+
+/**
+ * Validate find/replace arguments beyond the schema. Returns the find and
+ * replace strings to send to InDesign (replace is null on a dry run).
+ */
+export function prepareFindReplace(args) {
+  if (args.find.length === 0) throw new Error("The find text must not be empty.");
+  if (/^[\s ]+$/u.test(args.find) && args.whole_word) {
+    throw new Error("whole_word cannot be used when the find text contains only white space.");
+  }
+  if (!args.dry_run && args.replace === undefined) {
+    throw new Error("Pass replace (it may be an empty string to delete the matches) when dry_run is false.");
+  }
+  return {
+    find: toInDesignFindText(args.find),
+    replace: args.dry_run ? null : toInDesignFindText(args.replace),
+  };
+}

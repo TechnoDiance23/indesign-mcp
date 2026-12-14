@@ -8,13 +8,19 @@ import {
   assertFilePrefix,
   assertFrameBounds,
   assertPlaceableImage,
+  DOCUMENT_INFO_LIMITS,
   exportPageImagesInputSchema,
+  findReplaceTextInputSchema,
+  getDocumentInfoInputSchema,
+  MAX_FIND_REPLACE_LENGTH,
   pageImageFileName,
   pageImageFileNameScript,
   parsePageRange,
   parseStylePath,
   placeImageInputSchema,
   PLACEABLE_IMAGE_EXTENSIONS,
+  prepareFindReplace,
+  toInDesignFindText,
 } from "../src/com-tools.js";
 
 test("parsePageRange accepts all, single pages and mixed ranges", () => {
@@ -125,4 +131,41 @@ test("paragraph-style schema requires a positive frame id and a style", () => {
     { frame_id: 1, style: "" }, { frame_id: 1, style: "s".repeat(501) }, { frame_id: 1, style: "Body", create: true }, { style: "Body" }]) {
     assert.equal(applyParagraphStyleInputSchema.safeParse(bad).success, false, JSON.stringify(bad));
   }
+});
+
+test("toInDesignFindText escapes InDesign metacharacters and maps breaks", () => {
+  assert.equal(toInDesignFindText("plain ğüşıöç İĞÜŞÖÇ"), "plain ğüşıöç İĞÜŞÖÇ");
+  assert.equal(toInDesignFindText("a^p"), "a^^p", "a literal ^p must not become a paragraph break");
+  assert.equal(toInDesignFindText("one\ntwo\r\nthree\rfour"), "one^ptwo^pthree^pfour");
+  assert.equal(toInDesignFindText("tab\there"), "tab^there");
+  assert.equal(toInDesignFindText(""), "");
+  assert.throws(() => toInDesignFindText("bell\u0007"), /control characters/);
+  assert.throws(() => toInDesignFindText("nul\u0000"), /control characters/);
+});
+
+test("prepareFindReplace requires replace text only for real replacements", () => {
+  const defaults = findReplaceTextInputSchema.parse({ find: "x" });
+  assert.deepEqual(defaults, { find: "x", case_sensitive: false, whole_word: false, include_locked: false, dry_run: true });
+  assert.deepEqual(prepareFindReplace(defaults), { find: "x", replace: null });
+  assert.deepEqual(prepareFindReplace({ ...defaults, replace: "ignored" }), { find: "x", replace: null });
+  assert.throws(() => prepareFindReplace({ ...defaults, dry_run: false }), /Pass replace/);
+  assert.deepEqual(prepareFindReplace({ ...defaults, dry_run: false, replace: "" }), { find: "x", replace: "" });
+  assert.deepEqual(prepareFindReplace({ ...defaults, find: "a^b", dry_run: false, replace: "c^d" }), { find: "a^^b", replace: "c^^d" });
+  assert.throws(() => prepareFindReplace({ ...defaults, find: "  ", whole_word: true }), /white space/);
+});
+
+test("find/replace and document-info schemas are strict and capped", () => {
+  assert.equal(MAX_FIND_REPLACE_LENGTH, 255);
+  assert.throws(() => findReplaceTextInputSchema.parse({ find: "" }));
+  assert.throws(() => findReplaceTextInputSchema.parse({ find: "x".repeat(256) }));
+  assert.throws(() => findReplaceTextInputSchema.parse({ find: "x", replace: "y".repeat(256) }));
+  assert.throws(() => findReplaceTextInputSchema.parse({ find: "x", regex: true }));
+  assert.throws(() => findReplaceTextInputSchema.parse({ find: "x", document_index: 1.5 }));
+  assert.deepEqual(getDocumentInfoInputSchema.parse({}), {});
+  assert.deepEqual(getDocumentInfoInputSchema.parse({ document_index: 2 }), { document_index: 2 });
+  assert.throws(() => getDocumentInfoInputSchema.parse({ document_index: -1 }));
+  assert.throws(() => getDocumentInfoInputSchema.parse({ page: 1 }));
+  assert.equal(DOCUMENT_INFO_LIMITS.textPreviewChars, 80);
+  assert.ok(Object.isFrozen(DOCUMENT_INFO_LIMITS));
+  for (const value of Object.values(DOCUMENT_INFO_LIMITS)) assert.ok(Number.isInteger(value) && value > 0);
 });

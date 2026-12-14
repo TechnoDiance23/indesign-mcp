@@ -15,3 +15,6 @@ install.cmd
 CODE_OF_CONDUCT.md
 .gitattributes
 scripts/
+# Development-only dependencies (the ES3 test gate); the server never loads them.
+node_modules/acorn/
+node_modules/acorn-walk/

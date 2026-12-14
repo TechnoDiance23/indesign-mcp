@@ -17,12 +17,15 @@
     "node": ">=22"
   },
   "bin": {
-    "indesign-mcp": "./src/index.js"
+    "indesign-mcp": "./src/index.js",
+    "indesign-mcp-doctor": "./src/doctor-cli.js"
   },
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
-    "check:metadata": "node scripts/check-release-metadata.mjs"
+    "check:metadata": "node scripts/check-release-metadata.mjs",
+    "doctor": "node src/doctor-cli.js",
+    "smoke": "node scripts/smoke-test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
@@ -30,5 +33,9 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "acorn": "8.19.2",
+    "acorn-walk": "8.3.5"
   }
 }

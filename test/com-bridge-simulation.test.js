@@ -99,6 +99,7 @@ test("lists every COM and UXP tool with an input schema", { skip }, async () => 
     "indesign_add_text_frame", "indesign_create_document", "indesign_create_layout", "indesign_export_pdf",
     "indesign_open_document", "indesign_run_trusted_script", "indesign_save_active_document", "indesign_status",
     "indesign_uxp_status", "indesign_place_image", "indesign_export_page_images", "indesign_apply_paragraph_style",
+    "indesign_diagnose", "indesign_get_document_info", "indesign_find_replace_text",
   ]) assert.ok(names.includes(expected), `missing tool ${expected}`);
   for (const tool of result.tools) {
     assert.equal(tool.inputSchema.type, "object", `${tool.name} has no object schema`);
@@ -336,5 +337,106 @@ test("indesign_apply_paragraph_style applies existing styles only", { skip }, as
   assert.equal(badId.isError, true);
   const extraField = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "Body", create: true });
   assert.equal(extraField.isError, true);
+  assert.equal(bridgeCallCount(), before, "invalid input must not reach InDesign");
+});
+
+test("indesign_status connects only to a running InDesign", { skip }, async () => {
+  const status = await callTool("indesign_status", {});
+  assert.equal(status.isError, false, status.text);
+  assert.equal(status.json.version, "20.0.1.50");
+  assert.ok("activeDocumentName" in status.json);
+  const lastCall = JSON.parse(readFileSync(logFile, "utf8").trim().split("\n").at(-1));
+  assert.ok(lastCall.tail.includes("activeDocumentName"));
+});
+
+test("indesign_get_document_info and indesign_find_replace_text declare accurate annotations", { skip }, async () => {
+  const { result } = await rpc("tools/list", {});
+  const byName = Object.fromEntries(result.tools.map(tool => [tool.name, tool]));
+  const info = byName.indesign_get_document_info;
+  assert.equal(info.annotations.readOnlyHint, true);
+  assert.equal(info.annotations.idempotentHint, true);
+  assert.equal(info.inputSchema.additionalProperties, false);
+  assert.deepEqual(Object.keys(info.inputSchema.properties), ["document_index"]);
+  const findReplace = byName.indesign_find_replace_text;
+  assert.equal(findReplace.annotations.readOnlyHint, false);
+  assert.equal(findReplace.annotations.destructiveHint, true);
+  assert.equal(findReplace.annotations.idempotentHint, false);
+  assert.equal(findReplace.inputSchema.additionalProperties, false);
+  assert.deepEqual(findReplace.inputSchema.required, ["find"]);
+  assert.equal(findReplace.inputSchema.properties.dry_run.default, true);
+  assert.equal(findReplace.inputSchema.properties.include_locked.default, false);
+  assert.equal(findReplace.inputSchema.properties.find.maxLength, 255);
+});
+
+test("indesign_get_document_info returns the summary shape and restores script units", { skip }, async () => {
+  const info = await callTool("indesign_get_document_info", {});
+  assert.equal(info.isError, false, info.text);
+  for (const key of ["documentName", "isActive", "saved", "modified", "path", "pageCount", "pageSizePt", "facingPages",
+    "textFrames", "graphics", "paragraphStyles", "characterStyles", "fonts"]) assert.ok(key in info.json, "missing " + key);
+  for (const key of ["textFrames", "graphics", "fonts"]) {
+    assert.equal(typeof info.json[key].total, "number");
+    assert.equal(typeof info.json[key].truncated, "boolean");
+    assert.ok(Array.isArray(info.json[key].items));
+  }
+  assert.ok(Array.isArray(info.json.paragraphStyles.names));
+  const script = lastScript();
+  assert.match(script, /app\.scriptPreferences\.measurementUnit = MeasurementUnits\.POINTS/);
+  assert.match(script, /finally \{\s*app\.scriptPreferences\.measurementUnit = previousUnit;/);
+  assert.doesNotMatch(script, /viewPreferences/, "the document's own ruler units must not change");
+  assert.match(script, /"textPreviewChars":80/);
+
+  const indexed = await callTool("indesign_get_document_info", { document_index: 0 });
+  assert.equal(indexed.isError, false, indexed.text);
+  const before = bridgeCallCount();
+  const extra = await callTool("indesign_get_document_info", { document_index: 0, verbose: true });
+  assert.equal(extra.isError, true);
+  const negative = await callTool("indesign_get_document_info", { document_index: -1 });
+  assert.equal(negative.isError, true);
+  assert.equal(bridgeCallCount(), before, "invalid input must not reach InDesign");
+  const noDocument = await callTool("indesign_get_document_info", { document_index: 3 });
+  assert.match(noDocument.text, /no document with index 3/);
+});
+
+test("indesign_find_replace_text counts by default and replaces only when asked", { skip }, async () => {
+  const dry = await callTool("indesign_find_replace_text", { find: "ğüşıöç" });
+  assert.equal(dry.isError, false, dry.text);
+  assert.equal(dry.json.dryRun, true);
+  assert.equal(dry.json.find, "ğüşıöç");
+  assert.equal(typeof dry.json.matchCount, "number");
+  assert.equal(dry.json.changedCount, 0);
+  assert.deepEqual(dry.json.options, { caseSensitive: false, wholeWord: false, includeLocked: false });
+  assert.equal(dry.json.preferencesRestored, true);
+  let script = lastScript();
+  assert.match(script, /"replace":null/);
+  assert.match(script, /"dryRun":true/);
+  // Find/Change preferences are cleared before and after, and options are restored.
+  assert.equal((script.match(/app\.findTextPreferences = NothingEnum\.NOTHING/g) || []).length, 2);
+  assert.equal((script.match(/app\.changeTextPreferences = NothingEnum\.NOTHING/g) || []).length, 2);
+  assert.match(script, /options\[optionNames\[r\]\] = savedOptions\[optionNames\[r\]\]/);
+  assert.match(script, /"includeLocked":false/);
+
+  const replaced = await callTool("indesign_find_replace_text", {
+    find: "1^2", replace: "a\tb", dry_run: false, case_sensitive: true, whole_word: true, include_locked: true,
+  });
+  assert.equal(replaced.isError, false, replaced.text);
+  assert.equal(replaced.json.dryRun, false);
+  assert.equal(replaced.json.replace, "a\tb");
+  assert.equal(replaced.json.changedCount, replaced.json.matchCount);
+  script = lastScript();
+  // Carets are escaped and tabs become ^t so the text matches literally.
+  assert.match(script, /"find":"1\^\^2"/);
+  assert.match(script, /"replace":"a\^tb"/);
+
+  const before = bridgeCallCount();
+  const empty = await callTool("indesign_find_replace_text", { find: "" });
+  assert.equal(empty.isError, true);
+  const noReplace = await callTool("indesign_find_replace_text", { find: "x", dry_run: false });
+  assert.match(noReplace.text, /Pass replace/);
+  const tooLong = await callTool("indesign_find_replace_text", { find: "x".repeat(256) });
+  assert.equal(tooLong.isError, true);
+  const control = await callTool("indesign_find_replace_text", { find: "a\u0007" });
+  assert.match(control.text, /control characters/);
+  const grep = await callTool("indesign_find_replace_text", { find: "x", grep: true });
+  assert.equal(grep.isError, true);
   assert.equal(bridgeCallCount(), before, "invalid input must not reach InDesign");
 });
