@@ -11,6 +11,8 @@ Issues and pull requests are welcome. Maintainers review contributions periodica
 - Node.js 22 or newer is required.
 - The PowerShell bridge tests run when `pwsh` (or, on Windows, `powershell.exe`) is on `PATH` and are skipped otherwise. CI requires them.
 - The COM simulation tests use a POSIX test double and run on Linux and macOS. No test talks to a real InDesign; if you verify a change in InDesign, say which version and what you checked.
+- Every script sent to InDesign must be ExtendScript (ECMAScript 3). `test/extendscript-es3.test.js` calls every COM tool and rejects ES5+ syntax and library calls; give a new COM tool a success-path input there.
+- On Windows with InDesign open, `npm run doctor` checks the environment and `npm run smoke` runs the COM tools end to end in a temporary folder. Attach the resulting `smoke-report.md` to a pull request that changes COM behaviour.
 - `npx --yes @anthropic-ai/mcpb validate manifest.json` checks the Desktop Extension manifest.
 
 ## Pull requests

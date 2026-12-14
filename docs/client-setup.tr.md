@@ -97,3 +97,10 @@ Geliştirme için `uxp-panel/manifest.json` dosyasını Adobe UXP Developer Tool
 4. Geçici bir çıktı klasöründe deneme yerleşimi oluşturun.
 
 Araç listesi yalnız MCP bağlantısını kanıtlar. COM köprüsü ve dışa aktarma için başarılı bir `indesign_status` çağrısı ve kaydedilmiş bir deneme belgesi gerekir.
+
+## Sorun giderme
+
+- İstemciden `indesign_diagnose` aracını çağırmasını isteyin. Araç salt okunurdur, InDesign'ı asla başlatmaz ve her denetimi geçti, uyarı veya başarısız olarak, İngilizce bir çözüm önerisiyle bildirir: Windows, Node.js, PowerShell, köprü betikleri, InDesign'ın COM kaydı, InDesign'ın çalışıp erişilebilir olması, sürümü, güvenilen betik klasörü, UXP panel bağlantısı ve köprü zaman aşımı. Sunucunun kendi ortamını gördüğü için istemci yapılandırmanızdaki ayarları yansıtır.
+- Aynı denetimleri MCP istemcisi olmadan yapmak için depo klasöründe bir terminalde `npm run doctor` çalıştırın (JSON için `-- --json` ekleyin). Komut o terminalin ortam değişkenlerini okur; bunlar istemcinizin sunucuya verdiği değerlerden farklı olabilir.
+- Tüm COM iş akışını kendi InDesign'ınızla kanıtlamak için InDesign'ı açın, `npm run smoke` çalıştırın ve oluşan `smoke-report.md` dosyasını paylaşın. Bkz. [Kendi bilgisayarında doğrula](../README.tr.md#kendi-bilgisayarında-doğrula).
+- InDesign açıkken "No running InDesign COM session" hatasının yaygın bir nedeni: InDesign ile MCP istemcisi farklı Windows kullanıcılarıyla çalışıyordur ya da biri "Yönetici olarak çalıştır" ile başlatılmıştır. İkisini de aynı kullanıcıyla, normal şekilde başlatın.

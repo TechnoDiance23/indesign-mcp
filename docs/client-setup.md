@@ -142,3 +142,10 @@ Adobe references: [InDesign UXP manifest](https://developer.adobe.com/indesign/u
 4. Create a test layout in a disposable output folder.
 
 A tool list proves only that the MCP connection works. A successful `indesign_status` call and a saved test document are needed to verify the COM bridge and export.
+
+## Troubleshooting
+
+- Ask the client to call `indesign_diagnose`. It is read-only, never starts InDesign, and reports each check as pass, warn, or fail with a plain-English fix: Windows, Node.js, PowerShell, the bridge scripts, InDesign's COM registration, whether InDesign is running and reachable, its version, the trusted script folder, the UXP panel connection, and the bridge timeout. It sees the server's own environment, so it reflects the settings in your client configuration.
+- In a terminal, run `npm run doctor` in the repository folder for the same checks without an MCP client (add `-- --json` for JSON). It reads that terminal's environment, which may differ from the values your client passes to the server.
+- To prove the whole COM workflow with your InDesign, open InDesign and run `npm run smoke`, then share the `smoke-report.md` it writes. See [Verify on your machine](../README.md#verify-on-your-machine).
+- A common cause of "No running InDesign COM session" while InDesign is open: InDesign and the MCP client run as different Windows users, or one of them was started with "Run as administrator". Start both normally as the same user.
