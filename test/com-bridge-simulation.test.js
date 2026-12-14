@@ -7,7 +7,7 @@
 // payload transport and script generation, but NOT real InDesign behaviour.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ const skip = process.platform === "win32" ? "simulation relies on a POSIX sheban
 let child;
 let workDir;
 let logFile;
+let lastScriptFile;
 let nextId = 0;
 const waiters = new Map();
 
@@ -46,10 +47,25 @@ before(async () => {
   // which lets the Windows path checks run unchanged.
   workDir = mkdtempSync(path.join(tmpdir(), "indesign-mcp-sim-"));
   mkdirSync(path.join(workDir, "C:\\out"));
+  // On POSIX these are files named literally "C:\out\...", which is what the
+  // server's path checks stat when given those Windows paths.
+  for (const name of ["photo.png", "logo.SVG", "notes.txt", "taken_002.png"]) {
+    writeFileSync(path.join(workDir, "C:\\out\\" + name), "x");
+  }
   logFile = path.join(workDir, "bridge.log");
+  lastScriptFile = path.join(workDir, "last-script.jsx");
   child = spawn(process.execPath, ["--require", preload, entryPoint], {
     cwd: workDir,
-    env: { ...process.env, POWERSHELL_EXE: fakePowerShell, FAKE_LOG: logFile, INDESIGN_PANEL_HTTP_ENABLED: "false" },
+    env: {
+      ...process.env,
+      POWERSHELL_EXE: fakePowerShell,
+      FAKE_LOG: logFile,
+      FAKE_LAST_SCRIPT: lastScriptFile,
+      // The mock DOM treats these lookups as missing and gives the active document 6 pages.
+      FAKE_MISSING: "__missing__,424242",
+      FAKE_ACTIVE_PAGES: "6",
+      INDESIGN_PANEL_HTTP_ENABLED: "false",
+    },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let buffer = "";
@@ -82,7 +98,7 @@ test("lists every COM and UXP tool with an input schema", { skip }, async () => 
   for (const expected of [
     "indesign_add_text_frame", "indesign_create_document", "indesign_create_layout", "indesign_export_pdf",
     "indesign_open_document", "indesign_run_trusted_script", "indesign_save_active_document", "indesign_status",
-    "indesign_uxp_status",
+    "indesign_uxp_status", "indesign_place_image", "indesign_export_page_images", "indesign_apply_paragraph_style",
   ]) assert.ok(names.includes(expected), `missing tool ${expected}`);
   for (const tool of result.tools) {
     assert.equal(tool.inputSchema.type, "object", `${tool.name} has no object schema`);
@@ -178,4 +194,147 @@ test("trusted script execution requires explicit approval", { skip }, async () =
   const denied = await callTool("indesign_run_trusted_script", { script_path: "sample.jsx", confirm: false });
   assert.equal(denied.isError, true);
   assert.match(denied.text, /Explicit approval/);
+});
+
+function lastScript() {
+  return readFileSync(lastScriptFile, "utf8");
+}
+
+function bridgeCallCount() {
+  return readFileSync(logFile, "utf8").trim().split("\n").length;
+}
+
+test("new COM tools declare accurate annotations and strict schemas", { skip }, async () => {
+  const { result } = await rpc("tools/list", {});
+  const byName = Object.fromEntries(result.tools.map(tool => [tool.name, tool]));
+  const place = byName.indesign_place_image;
+  assert.equal(place.annotations.readOnlyHint, false);
+  assert.equal(place.annotations.destructiveHint, false);
+  assert.deepEqual(place.inputSchema.required.sort(), ["bottom_pt", "left_pt", "path", "right_pt", "top_pt"]);
+  assert.deepEqual(place.inputSchema.properties.fit.enum, ["proportional_center", "fill_proportional", "none"]);
+  const exporter = byName.indesign_export_page_images;
+  assert.equal(exporter.annotations.destructiveHint, true);
+  assert.equal(exporter.inputSchema.properties.resolution_ppi.minimum, 72);
+  assert.equal(exporter.inputSchema.properties.resolution_ppi.maximum, 600);
+  assert.equal(exporter.inputSchema.properties.overwrite.default, false);
+  assert.deepEqual(exporter.inputSchema.properties.jpeg_quality.enum, ["low", "medium", "high", "maximum"]);
+  const style = byName.indesign_apply_paragraph_style;
+  assert.equal(style.annotations.readOnlyHint, false);
+  assert.equal(style.annotations.idempotentHint, true);
+  assert.deepEqual(style.inputSchema.required.sort(), ["frame_id", "style"]);
+  for (const tool of [place, exporter, style]) assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
+});
+
+test("indesign_place_image places an image and validates its input", { skip }, async () => {
+  const placed = await callTool("indesign_place_image", {
+    path: "C:\\out\\photo.png", page_index: 2, top_pt: 10, left_pt: 20, bottom_pt: 210, right_pt: 320,
+  });
+  assert.equal(placed.isError, false, placed.text);
+  assert.equal(placed.json.pageIndex, 2);
+  assert.deepEqual(placed.json.boundsPt, [10, 20, 210, 320]);
+  assert.equal(placed.json.fit, "proportional_center");
+  assert.equal(typeof placed.json.frameId, "number");
+  assert.match(lastScript(), /measurementUnit = previousUnit/);
+
+  const filled = await callTool("indesign_place_image", {
+    path: "C:\\out\\logo.SVG", document_index: 0, top_pt: 0, left_pt: 0, bottom_pt: 50, right_pt: 50, fit: "fill_proportional",
+  });
+  assert.equal(filled.isError, false, filled.text);
+  assert.equal(filled.json.fit, "fill_proportional");
+
+  const before = bridgeCallCount();
+  const missing = await callTool("indesign_place_image", { path: "C:\\out\\none.png", top_pt: 0, left_pt: 0, bottom_pt: 10, right_pt: 10 });
+  assert.match(missing.text, /Image was not found/);
+  const wrongType = await callTool("indesign_place_image", { path: "C:\\out\\notes.txt", top_pt: 0, left_pt: 0, bottom_pt: 10, right_pt: 10 });
+  assert.match(wrongType.text, /Unsupported image type '\.txt'/);
+  const relative = await callTool("indesign_place_image", { path: "out\\photo.png", top_pt: 0, left_pt: 0, bottom_pt: 10, right_pt: 10 });
+  assert.match(relative.text, /absolute Windows path/);
+  const inverted = await callTool("indesign_place_image", { path: "C:\\out\\photo.png", top_pt: 50, left_pt: 0, bottom_pt: 10, right_pt: 10 });
+  assert.match(inverted.text, /bottom must be greater than its top/);
+  const badFit = await callTool("indesign_place_image", { path: "C:\\out\\photo.png", top_pt: 0, left_pt: 0, bottom_pt: 10, right_pt: 10, fit: "stretch" });
+  assert.equal(badFit.isError, true);
+  assert.equal(bridgeCallCount(), before, "invalid input must not reach InDesign");
+
+  const beyondPage = await callTool("indesign_place_image", { path: "C:\\out\\photo.png", top_pt: 0, left_pt: 0, bottom_pt: 900, right_pt: 10 });
+  assert.match(beyondPage.text, /extends beyond the page/);
+  const noPage = await callTool("indesign_place_image", { path: "C:\\out\\photo.png", page_index: 6, top_pt: 0, left_pt: 0, bottom_pt: 10, right_pt: 10 });
+  assert.match(noPage.text, /page_index 6 does not exist/);
+  const noDocument = await callTool("indesign_place_image", { path: "C:\\out\\photo.png", document_index: 3, top_pt: 0, left_pt: 0, bottom_pt: 10, right_pt: 10 });
+  assert.match(noDocument.text, /no document with index 3/);
+});
+
+test("indesign_export_page_images writes numbered files and refuses overwrites", { skip }, async () => {
+  const all = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "brochure" });
+  assert.equal(all.isError, false, all.text);
+  assert.deepEqual(all.json.pages, [1, 2, 3, 4, 5, 6]);
+  assert.equal(all.json.files.length, 6);
+  assert.equal(all.json.files[0], "C:\\out\\brochure_001.png");
+  assert.equal(all.json.resolutionPpi, 150);
+  assert.equal(all.json.preferencesRestored, true);
+  assert.match(lastScript(), /exportingSpread = saved\.spread/);
+
+  const range = await callTool("indesign_export_page_images", {
+    folder: "C:\\out\\", prefix: "proof", format: "jpeg", pages: "5, 1-2", resolution_ppi: 300, jpeg_quality: "maximum",
+  });
+  assert.equal(range.isError, false, range.text);
+  assert.deepEqual(range.json.pages, [1, 2, 5]);
+  assert.deepEqual(range.json.files, ["C:\\out\\proof_001.jpg", "C:\\out\\proof_002.jpg", "C:\\out\\proof_005.jpg"]);
+
+  const before = bridgeCallCount();
+  const taken = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "taken", pages: "1-3" });
+  assert.match(taken.text, /taken_002\.png already exists\. Pass overwrite=true/);
+  const badRange = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "x", pages: "3-1" });
+  assert.match(badRange.text, /runs backwards/);
+  const badPrefix = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "a/b" });
+  assert.match(badPrefix.text, /prefix cannot contain/);
+  const missingFolder = await callTool("indesign_export_page_images", { folder: "C:\\missing", prefix: "x" });
+  assert.match(missingFolder.text, /Output folder was not found/);
+  const fileAsFolder = await callTool("indesign_export_page_images", { folder: "C:\\out\\notes.txt", prefix: "x" });
+  assert.match(fileAsFolder.text, /Output folder must be a folder/);
+  const pngQuality = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "x", jpeg_quality: "low" });
+  assert.match(pngQuality.text, /jpeg_quality can only be used with format jpeg/);
+  const lowResolution = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "x", resolution_ppi: 50 });
+  assert.equal(lowResolution.isError, true);
+  assert.equal(bridgeCallCount(), before, "invalid input must not reach InDesign");
+
+  const replaced = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "taken", pages: "2", overwrite: true });
+  assert.equal(replaced.isError, false, replaced.text);
+  assert.deepEqual(replaced.json.files, ["C:\\out\\taken_002.png"]);
+  // The mock reports any File whose path contains "__exists__" as existing, so
+  // this exercises the in-InDesign check that guards "all".
+  const existsInHost = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "__exists__" });
+  assert.match(existsInHost.text, /6 target file\(s\) already exist/);
+  const pageTooHigh = await callTool("indesign_export_page_images", { folder: "C:\\out", prefix: "x", pages: "7" });
+  assert.match(pageTooHigh.text, /Page 7 does not exist; the document has 6 page/);
+});
+
+test("indesign_apply_paragraph_style applies existing styles only", { skip }, async () => {
+  const grouped = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "Headings/Title" });
+  assert.equal(grouped.isError, false, grouped.text);
+  assert.equal(grouped.json.frameId, 7);
+  assert.equal(grouped.json.stylePath, "Headings/Title");
+  assert.equal(grouped.json.clearedOverrides, false);
+  assert.match(lastScript(), /applyParagraphStyle/);
+
+  const plain = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "[Basic Paragraph]", clear_overrides: true });
+  assert.equal(plain.isError, false, plain.text);
+  assert.equal(plain.json.clearedOverrides, true);
+
+  const missingStyle = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "__missing__" });
+  assert.match(missingStyle.text, /Paragraph style "__missing__" was not found in the active document\. This tool never creates styles/);
+  const missingGroup = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "__missing__/Body" });
+  assert.match(missingGroup.text, /Paragraph style group "__missing__" was not found/);
+  const missingNested = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "Headings/__missing__" });
+  assert.match(missingNested.text, /Paragraph style "Headings\/__missing__" was not found/);
+  const missingFrame = await callTool("indesign_apply_paragraph_style", { frame_id: 424242, style: "Body" });
+  assert.match(missingFrame.text, /No text frame with id 424242 was found/);
+
+  const before = bridgeCallCount();
+  const emptySegment = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "Headings//Title" });
+  assert.match(emptySegment.text, /style path has an empty part/);
+  const badId = await callTool("indesign_apply_paragraph_style", { frame_id: 0, style: "Body" });
+  assert.equal(badId.isError, true);
+  const extraField = await callTool("indesign_apply_paragraph_style", { frame_id: 7, style: "Body", create: true });
+  assert.equal(extraField.isError, true);
+  assert.equal(bridgeCallCount(), before, "invalid input must not reach InDesign");
 });

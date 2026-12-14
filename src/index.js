@@ -8,6 +8,19 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { startOptionalPanelHttpServer } from "./panel-http.js";
 import { createUxpBridgeQueue, DEFAULT_UXP_COMMAND_TIMEOUT_MS, MAX_UXP_COMMAND_TIMEOUT_MS } from "./uxp-bridge.js";
 import { resolveTrustedJsxPath } from "./trusted-script-path.js";
+import {
+  applyParagraphStyleInputSchema,
+  assertFilePrefix,
+  assertFrameBounds,
+  assertPlaceableImage,
+  exportPageImagesInputSchema,
+  MAX_EXPORT_PAGES,
+  pageImageFileName,
+  pageImageFileNameScript,
+  parsePageRange,
+  parseStylePath,
+  placeImageInputSchema,
+} from "./com-tools.js";
 import { VERSION } from "./version.js";
 import * as z from "zod/v4";
 
@@ -404,6 +417,36 @@ async function prepareLayoutPages(args) {
   if (imageCount > 12) throw new Error("A single layout can contain at most 12 images.");
   return prepared;
 }
+
+async function existingFolder(value, label) {
+  let normalized = absoluteWindowsPath(value, label);
+  // Drop a trailing separator ("C:\\out\\" -> "C:\\out") but keep drive roots such as "C:\\".
+  while (normalized.length > path.win32.parse(normalized).root.length && /[\\/]$/.test(normalized)) {
+    normalized = normalized.slice(0, -1);
+  }
+  let info;
+  try {
+    info = await stat(normalized);
+  } catch {
+    throw new Error(label + " was not found: " + normalized);
+  }
+  if (!info.isDirectory()) throw new Error(label + " must be a folder: " + normalized);
+  return normalized;
+}
+
+// Shared ExtendScript prologue: resolve the active document, or the document
+// at args.documentIndex (an index from indesign_status) when it is not null.
+const resolveDocumentScript = [
+  "if (app.documents.length === 0) throw new Error('There is no open document. Open or create a document first.');",
+  "var doc;",
+  "if (args.documentIndex === null) {",
+  "  doc = app.activeDocument;",
+  "} else {",
+  "  if (args.documentIndex >= app.documents.length) throw new Error('There is no document with index ' + args.documentIndex + '; ' + app.documents.length + ' document(s) are open. Check indesign_status.');",
+  "  doc = app.documents.item(args.documentIndex);",
+  "}",
+  "if (!doc || !doc.isValid) throw new Error('Document not found.');",
+].join("\n");
 
 async function pathExists(filePath, label) {
   try {
@@ -832,6 +875,230 @@ function createServer() {
       "if (target.exists && !args.overwrite) throw new Error('The PDF file already exists. Use overwrite=true to replace it.');",
       "doc.exportFile(ExportFormat.PDF_TYPE, target, false);",
       "return {name:String(doc.name), path:String(target.fsName), exported:true};",
+    ].join("\n")), { signal });
+  });
+
+  register(server, "indesign_place_image", {
+    description: "Places a local image file (PNG, JPEG, TIFF, PSD, AI, EPS, PDF or SVG) into a new rectangle frame on one page of the active document, or of the document with the given index from indesign_status. Coordinates are in points, relative to the page's top-left corner. Returns the new frame's id and bounds.",
+    inputSchema: placeImageInputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  }, async (args, signal) => {
+    assertFrameBounds(args.top_pt, args.left_pt, args.bottom_pt, args.right_pt);
+    const imagePath = await existingFile(args.path, "Image");
+    assertPlaceableImage(imagePath);
+    return callInDesign(makeScript({
+      path: imagePath,
+      pageIndex: args.page_index,
+      documentIndex: args.document_index === undefined ? null : args.document_index,
+      top: args.top_pt,
+      left: args.left_pt,
+      bottom: args.bottom_pt,
+      right: args.right_pt,
+      fit: args.fit,
+    }, [
+      resolveDocumentScript,
+      "if (args.pageIndex >= doc.pages.length) throw new Error('The document has ' + doc.pages.length + ' page(s); page_index ' + args.pageIndex + ' does not exist. Page indexes start at 0.');",
+      // Script-level measurement units avoid changing the document's own ruler settings.
+      "var previousUnit = app.scriptPreferences.measurementUnit;",
+      "app.scriptPreferences.measurementUnit = MeasurementUnits.POINTS;",
+      "try {",
+      "  var page = doc.pages.item(args.pageIndex);",
+      "  var pageBounds = page.bounds;",
+      "  var pageHeight = pageBounds[2] - pageBounds[0];",
+      "  var pageWidth = pageBounds[3] - pageBounds[1];",
+      "  if (args.bottom > pageHeight || args.right > pageWidth) throw new Error('The image frame extends beyond the page (' + pageWidth + ' x ' + pageHeight + ' pt).');",
+      "  var frame = page.rectangles.add();",
+      "  try {",
+      "    frame.geometricBounds = [pageBounds[0] + args.top, pageBounds[1] + args.left, pageBounds[0] + args.bottom, pageBounds[1] + args.right];",
+      "    frame.strokeColor = doc.swatches.itemByName('None');",
+      "    frame.strokeWeight = 0;",
+      "    frame.place(new File(args.path), false);",
+      "    if (args.fit === 'proportional_center') {",
+      "      frame.fit(FitOptions.PROPORTIONALLY);",
+      "      frame.fit(FitOptions.CENTER_CONTENT);",
+      "    } else if (args.fit === 'fill_proportional') {",
+      "      frame.fit(FitOptions.FILL_PROPORTIONALLY);",
+      "      frame.fit(FitOptions.CENTER_CONTENT);",
+      "    }",
+      "  } catch (placeError) {",
+      "    try { frame.remove(); } catch (removeError) {}",
+      "    throw new Error('The image could not be placed; the empty frame was removed. Details: ' + String(placeError.message || placeError));",
+      "  }",
+      "  return {documentName:String(doc.name), pageIndex:args.pageIndex, frameId:Number(frame.id), boundsPt:[args.top,args.left,args.bottom,args.right], fit:args.fit, imagePath:args.path};",
+      "} finally {",
+      "  app.scriptPreferences.measurementUnit = previousUnit;",
+      "}",
+    ].join("\n")), { signal });
+  });
+
+  register(server, "indesign_export_page_images", {
+    description: "Exports pages of the active document, or of the document with the given index from indesign_status, as PNG or JPEG images into an existing folder. Each page becomes <prefix>_NNN.png or .jpg, numbered by its 1-based position in the document. Existing files are never replaced unless overwrite=true. InDesign's own PNG/JPEG export preferences are restored afterwards.",
+    inputSchema: exportPageImagesInputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  }, async (args, signal) => {
+    const folder = await existingFolder(args.folder, "Output folder");
+    const prefix = assertFilePrefix(args.prefix);
+    if (args.jpeg_quality !== undefined && args.format !== "jpeg") {
+      throw new Error("jpeg_quality can only be used with format jpeg.");
+    }
+    const pages = parsePageRange(args.pages);
+    const folderPrefix = folder.endsWith("\\") ? folder : folder + "\\";
+    if (pages && !args.overwrite) {
+      // Fail before contacting InDesign when the targets are already known.
+      for (const pageNumber of pages) {
+        const target = folderPrefix + pageImageFileName(prefix, pageNumber, args.format);
+        if (await pathExists(target, "Export target")) {
+          throw new Error("The file " + target + " already exists. Pass overwrite=true to replace existing files.");
+        }
+      }
+    }
+    return callInDesign(makeScript({
+      folder: folderPrefix,
+      prefix,
+      format: args.format,
+      pages,
+      resolution: args.resolution_ppi,
+      jpegQuality: args.jpeg_quality || "high",
+      documentIndex: args.document_index === undefined ? null : args.document_index,
+      overwrite: args.overwrite,
+      maxPages: MAX_EXPORT_PAGES,
+    }, [
+      pageImageFileNameScript,
+      resolveDocumentScript,
+      "var total = doc.pages.length;",
+      "var numbers = [];",
+      "if (args.pages === null) {",
+      "  for (var n = 1; n <= total; n++) numbers.push(n);",
+      "} else {",
+      "  for (var r = 0; r < args.pages.length; r++) {",
+      "    if (args.pages[r] > total) throw new Error('Page ' + args.pages[r] + ' does not exist; the document has ' + total + ' page(s).');",
+      "    numbers.push(args.pages[r]);",
+      "  }",
+      "}",
+      "if (numbers.length === 0) throw new Error('The document has no pages to export.');",
+      "if (numbers.length > args.maxPages) throw new Error('At most ' + args.maxPages + ' pages can be exported in one call; pass a page range.');",
+      // Page names drive pageString. When names repeat (several sections),
+      // fall back to InDesign's absolute numbering with a leading '+'.
+      "var seenNames = {};",
+      "var uniqueNames = true;",
+      "for (var s = 0; s < total; s++) {",
+      "  var key = 'k' + String(doc.pages.item(s).name);",
+      "  if (seenNames[key] === true) uniqueNames = false;",
+      "  seenNames[key] = true;",
+      "}",
+      "var targets = [];",
+      "var conflicts = [];",
+      "for (var t = 0; t < numbers.length; t++) {",
+      "  var targetPath = args.folder + pageImageFileName(args.prefix, numbers[t], args.format);",
+      "  var targetFile = new File(targetPath);",
+      "  if (targetFile.exists && !args.overwrite) conflicts.push(targetPath);",
+      "  targets.push({number:numbers[t], path:targetPath, file:targetFile});",
+      "}",
+      "if (conflicts.length > 0) throw new Error(conflicts.length + ' target file(s) already exist, for example ' + conflicts[0] + '. Pass overwrite=true to replace existing files.');",
+      "var png = args.format === 'png';",
+      "var prefs = png ? app.pngExportPreferences : app.jpegExportPreferences;",
+      "var saved = {resolution:prefs.exportResolution, spread:prefs.exportingSpread, pageString:prefs.pageString,",
+      "  range:png ? prefs.pngExportRange : prefs.jpegExportRange, quality:png ? null : prefs.jpegQuality};",
+      "var written = [];",
+      "var exportError = null;",
+      "var notRestored = [];",
+      "try {",
+      "  prefs.exportResolution = args.resolution;",
+      "  prefs.exportingSpread = false;",
+      "  if (png) {",
+      "    prefs.pngExportRange = PNGExportRangeEnum.EXPORT_RANGE;",
+      "  } else {",
+      "    prefs.jpegExportRange = ExportRangeOrAllPages.EXPORT_RANGE;",
+      "    var qualities = {low:JPEGOptionsQuality.LOW, medium:JPEGOptionsQuality.MEDIUM, high:JPEGOptionsQuality.HIGH, maximum:JPEGOptionsQuality.MAXIMUM};",
+      "    prefs.jpegQuality = qualities[args.jpegQuality];",
+      "  }",
+      "  for (var x = 0; x < targets.length; x++) {",
+      "    var target = targets[x];",
+      "    prefs.pageString = uniqueNames ? String(doc.pages.item(target.number - 1).name) : '+' + target.number;",
+      "    doc.exportFile(png ? ExportFormat.PNG_FORMAT : ExportFormat.JPG, target.file, false);",
+      "    written.push(target.path);",
+      "  }",
+      "} catch (error) {",
+      "  exportError = error;",
+      "} finally {",
+      // Restore pageString while the range is still EXPORT_RANGE, then the range.
+      "  try { prefs.pageString = saved.pageString; } catch (e1) { notRestored.push('pageString'); }",
+      "  try { if (png) prefs.pngExportRange = saved.range; else prefs.jpegExportRange = saved.range; } catch (e2) { notRestored.push('export range'); }",
+      "  try { prefs.exportResolution = saved.resolution; } catch (e3) { notRestored.push('exportResolution'); }",
+      "  try { prefs.exportingSpread = saved.spread; } catch (e4) { notRestored.push('exportingSpread'); }",
+      "  if (!png) { try { prefs.jpegQuality = saved.quality; } catch (e5) { notRestored.push('jpegQuality'); } }",
+      "}",
+      "var restoreNote = notRestored.length > 0 ? 'These export preferences could not be restored: ' + notRestored.join(', ') + '.' : null;",
+      "if (exportError) {",
+      "  var done = written.length > 0 ? 'Wrote ' + written.length + ' file(s) before the failure: ' + written.join(', ') + '. ' : 'No file was written. ';",
+      "  throw new Error('Page image export failed. ' + done + 'Details: ' + String(exportError.message || exportError) + (restoreNote ? ' ' + restoreNote : ''));",
+      "}",
+      "return {documentName:String(doc.name), format:args.format, resolutionPpi:args.resolution, pages:numbers, files:written, preferencesRestored:notRestored.length === 0, warning:restoreNote};",
+    ].join("\n")), { signal });
+  });
+
+  register(server, "indesign_apply_paragraph_style", {
+    description: "Applies an existing paragraph style to every paragraph of one text frame in the active document, using COM. Identify the frame by its id (for example frameId from indesign_add_text_frame) and the style by name or by a \"Group/Style\" path. Local overrides are kept unless clear_overrides=true. Never creates styles; fails if the style or frame does not exist or the frame is locked.",
+    inputSchema: applyParagraphStyleInputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  }, async (args, signal) => {
+    const styleSegments = parseStylePath(args.style);
+    return callInDesign(makeScript({
+      frameId: args.frame_id,
+      stylePath: args.style,
+      styleSegments,
+      clearOverrides: args.clear_overrides,
+    }, [
+      "if (app.documents.length === 0) throw new Error('There is no active document.');",
+      "var doc = app.activeDocument;",
+      "var frame = doc.textFrames.itemByID(args.frameId);",
+      "if (!frame.isValid) {",
+      // Frames inside groups or anchored in text are not in doc.textFrames.
+      "  frame = null;",
+      "  var items = doc.allPageItems;",
+      "  for (var i = 0; i < items.length; i++) {",
+      "    if (Number(items[i].id) === args.frameId) {",
+      "      if (String(items[i].constructor.name) !== 'TextFrame') throw new Error('Page item ' + args.frameId + ' is not a text frame.');",
+      "      frame = items[i];",
+      "      break;",
+      "    }",
+      "  }",
+      "}",
+      "if (!frame) throw new Error('No text frame with id ' + args.frameId + ' was found in the active document.');",
+      "if (frame.locked === true) throw new Error('Text frame ' + args.frameId + ' is locked. Unlock it in InDesign first.');",
+      "var segments = args.styleSegments;",
+      "var style = null;",
+      "if (segments.length === 1) {",
+      "  style = doc.paragraphStyles.itemByName(segments[0]);",
+      "  if (!style.isValid) {",
+      // Fall back to a unique match anywhere in the style groups.
+      "    style = null;",
+      "    var matches = [];",
+      "    var allStyles = doc.allParagraphStyles;",
+      "    for (var a = 0; a < allStyles.length; a++) {",
+      "      if (String(allStyles[a].name) === segments[0]) matches.push(allStyles[a]);",
+      "    }",
+      "    if (matches.length > 1) throw new Error('More than one paragraph style is named \"' + segments[0] + '\". Give its group path, for example \"Group/' + segments[0] + '\".');",
+      "    if (matches.length === 1) style = matches[0];",
+      "  }",
+      "} else {",
+      "  var container = doc;",
+      "  for (var g = 0; g < segments.length - 1; g++) {",
+      "    var group = container.paragraphStyleGroups.itemByName(segments[g]);",
+      "    if (!group.isValid) throw new Error('Paragraph style group \"' + segments.slice(0, g + 1).join('/') + '\" was not found in the active document.');",
+      "    container = group;",
+      "  }",
+      "  style = container.paragraphStyles.itemByName(segments[segments.length - 1]);",
+      "  if (!style.isValid) style = null;",
+      "}",
+      "if (!style) throw new Error('Paragraph style \"' + args.stylePath + '\" was not found in the active document. This tool never creates styles.');",
+      "var paragraphCount = frame.paragraphs.length;",
+      "if (paragraphCount > 0) {",
+      "  frame.paragraphs.everyItem().applyParagraphStyle(style, args.clearOverrides);",
+      "} else {",
+      "  frame.insertionPoints.item(0).applyParagraphStyle(style, args.clearOverrides);",
+      "}",
+      "return {frameId:args.frameId, style:String(style.name), stylePath:args.stylePath, paragraphCount:paragraphCount, clearedOverrides:args.clearOverrides};",
     ].join("\n")), { signal });
   });
 
