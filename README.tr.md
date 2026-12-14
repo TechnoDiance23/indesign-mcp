@@ -19,6 +19,12 @@ Bu dosya [İngilizce README'nin](README.md) çevirisidir; ikisi farklıysa İngi
 
 ![Bu MCP ile Adobe InDesign'da oluşturulan örnek A4 kahve afişi](docs/images/demo-poster.png)
 
+## Neden açık kaynak?
+
+Turquastra projeleri açık olarak yayımlanır; böylece ister elle çalışan insanlar ister onlar adına çalışan yapay zekâ ajanları olsun, herkes bunları kullanabilir, inceleyebilir, değiştirebilir ve üzerine yeni şeyler kurabilir. Amaç, hem insanlara hem de yapay zekâ sistemlerine iyi iş çıkarmalarında yardım eden yararlı yazılım ve veri üretmektir.
+
+InDesign MCP bu amaca doğrudan hizmet eder: yapay zekâ istemcilerine gerçek ve düzenlenebilir InDesign dosyaları üretmeleri için belgelenmiş ve test edilebilir bir yol sunar. Böylece tasarımcı düz bir görsel yerine sonucun tam denetimini elinde tutar. MIT lisansı altında hata bildirimleri, katkılar ve çatallar (fork) memnuniyetle karşılanır.
+
 ## Neler yapabilir?
 
 - Yapılandırılmış bir tasarım isteğinden yeni ve düzenlenebilir INDD belgesi oluşturur.

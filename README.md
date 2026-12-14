@@ -17,6 +17,12 @@ InDesign MCP is an independent, unofficial, local [Model Context Protocol](https
 
 ![Sample A4 coffee poster created in Adobe InDesign through this MCP server](docs/images/demo-poster.png)
 
+## Why it is open
+
+Turquastra projects are published in the open so that anyone can use, study, change and build on them, whether they are people doing the work by hand or AI agents working on their behalf. The aim is useful software and data that helps both people and AI systems do good work.
+
+InDesign MCP serves that aim directly: it gives AI clients a documented, testable way to produce real, editable InDesign files, so designers keep full control of the result instead of receiving a flat image. Issues, bug reports, pull requests and forks are welcome under the MIT licence.
+
 ## What it can do
 
 - Turn a structured design request into a new, editable INDD document.
