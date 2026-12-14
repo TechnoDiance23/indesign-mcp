@@ -24,6 +24,7 @@ InDesign MCP is an independent, unofficial, local [Model Context Protocol](https
 - Place images from files already on your computer.
 - Save the INDD document and optionally export a PDF in the same request.
 - Open an existing document, add text to the active document, save it, or export it to PDF.
+- Place a local image on a page of an open document, export pages as PNG or JPEG images, and apply an existing paragraph style to a text frame.
 - Optionally, through the InDesign UXP panel: inspect documents, read and replace text-frame contents, create text frames, and apply paragraph styles.
 
 The server exposes fixed document tools and does not accept inline code. An optional trusted-script tool can run a user-approved `.jsx` file from one explicitly configured folder.
@@ -36,13 +37,13 @@ The server exposes fixed document tools and does not accept inline code. An opti
 4. InDesign creates the document. The server saves an editable INDD file and can also export a PDF.
 5. The optional dockable UXP panel exposes document inspection and text-frame tools through a fixed local action queue, and can run an approved JSX file through the local panel API.
 
-Coordinates in the COM layout tools are in points, measured from each page's top-left corner. The server sets the document's measurement units and ruler origin before placing objects, so these layouts do not depend on the user's ruler preferences. UXP frame creation passes point bounds directly to InDesign relative to its current ruler zero point, as described in Adobe's [measurements guide](https://developer.adobe.com/indesign/uxp/resources/fundamentals/measurements-and-positioning/).
+Coordinates in the COM layout tools are in points, measured from each page's top-left corner. The server sets the document's measurement units and ruler origin before placing objects, so these layouts do not depend on the user's ruler preferences. `indesign_place_image` instead switches only the scripting measurement unit to points for the duration of the call and restores it, leaving the document's ruler settings unchanged. UXP frame creation passes point bounds directly to InDesign relative to its current ruler zero point, as described in Adobe's [measurements guide](https://developer.adobe.com/indesign/uxp/resources/fundamentals/measurements-and-positioning/).
 
 ## Tested status
 
 **Real InDesign.** The COM workflow was verified once by the maintainer on Windows with Adobe InDesign 2027 (22.0.0.104): a live MCP client queried InDesign, created a one-page document, exported a PDF, and confirmed that the saved document was open in InDesign. That check predates the 0.4.0 changes, including the switch to sending COM payloads over standard input. No other InDesign version has been verified.
 
-**Not verified in a real host.** The UXP panel and the `indesign_uxp_*` tools have never been loaded into or run inside InDesign. Visually confirm new-frame placement, because the UXP path does not normalize InDesign's ruler zero point. The individual AI client integrations in the [client setup guide](docs/client-setup.md) have not each been verified end to end.
+**Not verified in a real host.** `indesign_place_image`, `indesign_export_page_images`, and `indesign_apply_paragraph_style` (added in 0.4.0) are tested only against the simulated COM bridge and have never been run in real InDesign; in particular, the PNG/JPEG export preference names and page-range handling have not been checked on any InDesign version. The UXP panel and the `indesign_uxp_*` tools have never been loaded into or run inside InDesign. Visually confirm new-frame placement, because the UXP path does not normalize InDesign's ruler zero point. The individual AI client integrations in the [client setup guide](docs/client-setup.md) have not each been verified end to end.
 
 **Automated tests (no InDesign involved).** `npm test` runs in CI on Ubuntu (Node 22, 24, and 26) and Windows (Node 22 and 24). The tests cover:
 
@@ -107,6 +108,9 @@ Choose an output folder you trust, then review the resulting document in InDesig
 | `indesign_add_text_frame` | Adds text to a page in the active document. |
 | `indesign_save_active_document` | Saves the active document to its current path or a new path. |
 | `indesign_export_pdf` | Exports the active or selected document to PDF. |
+| `indesign_place_image` | Places a local PNG, JPEG, TIFF, PSD, AI, EPS, PDF, or SVG file in a new frame on a page of the active or selected document, fitted proportionally (default), filling the frame, or not at all. Returns the frame id and bounds. Simulation-tested only. |
+| `indesign_export_page_images` | Exports all pages or a 1-based range such as `1-3,5` of the active or selected document to `<prefix>_001.png` (or `.jpg`) files in an existing folder at 72–600 ppi (default 150), with a JPEG quality option. Refuses to replace existing files unless `overwrite=true` and restores InDesign's export preferences afterwards. Simulation-tested only. |
+| `indesign_apply_paragraph_style` | Applies an existing paragraph style, by name or `Group/Style` path, to every paragraph of a text frame identified by id (for example `frameId` from `indesign_add_text_frame`) in the active document. Keeps local overrides unless `clear_overrides=true`; never creates styles. Simulation-tested only. |
 | `indesign_run_trusted_script` | Runs a user-approved relative `.jsx` file in the configured trusted folder. |
 | `indesign_uxp_status` | Reports UXP API and panel connection state and, when connected, active-document metadata. |
 | `indesign_uxp_inspect_document` | Reads document, page, and text-frame metadata, overflow and locked state, and link health. |
@@ -121,8 +125,9 @@ Choose an output folder you trust, then review the resulting document in InDesig
 - A layout request supports up to 20 pages, 120 elements in total, 30 elements per page, 5,000 text characters, and 12 local images.
 - Text controls are font size, color, and alignment. Tables, master pages, advanced typography, font selection, and print preflight are not implemented.
 - Images must already exist as local files. The server does not download or generate images.
-- PDF export uses InDesign's current export settings.
-- Editing tools change the active document. Overwriting a PDF requires an explicit option; review paths before a tool call.
+- PDF export uses InDesign's current export settings. Page image export sets only resolution, page range, single pages instead of spreads, and JPEG quality; other PNG/JPEG settings (color space, anti-aliasing, bleed, transparency) come from InDesign's current preferences.
+- Page images are numbered by page position in the document, not by the page numbers shown in InDesign. SVG placement needs InDesign 2020 or later; PDF and AI files place their first page or artboard with InDesign's current place settings.
+- Editing tools change the active document. Overwriting a PDF or existing page images requires an explicit option; review paths before a tool call.
 - UXP tools accept `timeout_ms` from 1,000 to 120,000 (default 30,000). A timed-out write may still complete, so inspect the document before retrying; retrying frame creation can create a duplicate.
 
 ## Privacy and data flow

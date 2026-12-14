@@ -26,6 +26,7 @@ Bu dosya [İngilizce README'nin](README.md) çevirisidir; ikisi farklıysa İngi
 - Bilgisayarında bulunan görselleri sayfaya yerleştirir.
 - INDD belgesini kaydeder ve aynı istekte isteğe bağlı PDF çıktısı alır.
 - Mevcut bir belgeyi açar; etkin belgeye metin ekler, kaydeder veya PDF'ye aktarır.
+- Açık bir belgenin sayfasına yerel bir görsel yerleştirir, sayfaları PNG veya JPEG görsel olarak dışa aktarır ve bir metin çerçevesine mevcut bir paragraf stilini uygular.
 - İsteğe bağlı InDesign UXP paneliyle belgeleri inceler, metin çerçevesi içeriğini okur ve değiştirir, metin çerçevesi oluşturur ve paragraf stili uygular.
 
 Sunucu sabit belge araçları sunar ve satır içi kod kabul etmez. İsteğe bağlı güvenilen-betik aracı, kullanıcının onayladığı `.jsx` dosyasını açıkça seçilmiş tek bir klasörden çalıştırabilir.
@@ -38,13 +39,13 @@ Sunucu sabit belge araçları sunar ve satır içi kod kabul etmez. İsteğe ba�
 4. InDesign belgeyi oluşturur. Sunucu düzenlenebilir bir INDD dosyası kaydeder ve istenirse PDF dışa aktarır.
 5. İsteğe bağlı dock edilebilir UXP paneli, sabit bir yerel işlem kuyruğu üzerinden belge inceleme ve metin çerçevesi araçlarını sunar; onaylı bir JSX dosyasını da yerel panel API'si üzerinden çalıştırabilir.
 
-COM düzen araçlarındaki koordinatlar punto cinsindendir ve her sayfanın sol üst köşesinden ölçülür. Sunucu nesneleri yerleştirmeden önce belge ölçü birimlerini ve cetvel başlangıcını ayarlar; böylece bu düzenler kullanıcının cetvel tercihlerine bağlı kalmaz. UXP çerçeve oluşturma, punto sınırlarını Adobe'nin [ölçü kılavuzunda](https://developer.adobe.com/indesign/uxp/resources/fundamentals/measurements-and-positioning/) anlatıldığı gibi mevcut cetvel sıfır noktasına göre doğrudan InDesign'a gönderir.
+COM düzen araçlarındaki koordinatlar punto cinsindendir ve her sayfanın sol üst köşesinden ölçülür. Sunucu nesneleri yerleştirmeden önce belge ölçü birimlerini ve cetvel başlangıcını ayarlar; böylece bu düzenler kullanıcının cetvel tercihlerine bağlı kalmaz. `indesign_place_image` ise yalnızca betik ölçü birimini çağrı süresince puntoya çevirip sonra geri alır; belgenin cetvel ayarlarını değiştirmez. UXP çerçeve oluşturma, punto sınırlarını Adobe'nin [ölçü kılavuzunda](https://developer.adobe.com/indesign/uxp/resources/fundamentals/measurements-and-positioning/) anlatıldığı gibi mevcut cetvel sıfır noktasına göre doğrudan InDesign'a gönderir.
 
 ## Test durumu
 
 **Gerçek InDesign.** COM iş akışı, proje sahibi tarafından Windows'ta Adobe InDesign 2027 (22.0.0.104) ile bir kez doğrulandı: canlı bir MCP istemcisi InDesign'ı sorguladı, tek sayfalı bir belge oluşturdu, PDF dışa aktardı ve kaydedilen belgenin InDesign'da açık olduğunu doğruladı. Bu kontrol, COM verisinin standart giriş üzerinden gönderilmesi dahil 0.4.0 değişikliklerinden öncedir. Başka InDesign sürümü doğrulanmadı.
 
-**Gerçek ortamda doğrulanmadı.** UXP paneli ve `indesign_uxp_*` araçları InDesign içine hiç yüklenmedi ve çalıştırılmadı. UXP yolu InDesign'ın cetvel sıfır noktasını normalize etmediği için yeni çerçevenin yerini görsel olarak kontrol edin. [İstemci kurulum kılavuzundaki](docs/client-setup.tr.md) istemci entegrasyonlarının her biri uçtan uca doğrulanmadı.
+**Gerçek ortamda doğrulanmadı.** 0.4.0 ile eklenen `indesign_place_image`, `indesign_export_page_images` ve `indesign_apply_paragraph_style` yalnızca simüle edilmiş COM köprüsüne karşı test edildi ve gerçek InDesign'da hiç çalıştırılmadı; özellikle PNG/JPEG dışa aktarma tercih adları ve sayfa aralığı işleyişi hiçbir InDesign sürümünde kontrol edilmedi. UXP paneli ve `indesign_uxp_*` araçları InDesign içine hiç yüklenmedi ve çalıştırılmadı. UXP yolu InDesign'ın cetvel sıfır noktasını normalize etmediği için yeni çerçevenin yerini görsel olarak kontrol edin. [İstemci kurulum kılavuzundaki](docs/client-setup.tr.md) istemci entegrasyonlarının her biri uçtan uca doğrulanmadı.
 
 **Otomatik testler (InDesign kullanılmaz).** `npm test`, CI'da Ubuntu (Node 22, 24, 26) ve Windows (Node 22, 24) üzerinde çalışır:
 
@@ -109,6 +110,9 @@ Güvendiğin bir çıktı klasörü seç ve oluşan belgeyi InDesign'da incele.
 | `indesign_add_text_frame` | Etkin belgedeki bir sayfaya metin ekler. |
 | `indesign_save_active_document` | Etkin belgeyi mevcut veya yeni bir yola kaydeder. |
 | `indesign_export_pdf` | Etkin veya seçilen belgeyi PDF'ye aktarır. |
+| `indesign_place_image` | Yerel bir PNG, JPEG, TIFF, PSD, AI, EPS, PDF veya SVG dosyasını etkin ya da seçilen belgenin bir sayfasında yeni bir çerçeveye yerleştirir; görseli orantılı sığdırır (varsayılan), çerçeveyi doldurur veya hiç sığdırmaz. Çerçeve kimliğini ve sınırlarını döndürür. Yalnızca simülasyonla test edildi. |
+| `indesign_export_page_images` | Etkin ya da seçilen belgenin tüm sayfalarını veya `1-3,5` gibi 1'den başlayan bir aralığını, var olan bir klasöre 72–600 ppi (varsayılan 150) çözünürlükte `<önek>_001.png` (veya `.jpg`) dosyaları olarak aktarır; JPEG kalitesi seçilebilir. `overwrite=true` verilmedikçe var olan dosyaların üzerine yazmaz ve ardından InDesign'ın dışa aktarma tercihlerini geri yükler. Yalnızca simülasyonla test edildi. |
+| `indesign_apply_paragraph_style` | Mevcut bir paragraf stilini, adıyla veya `Grup/Stil` yoluyla, etkin belgede kimliğiyle belirtilen bir metin çerçevesinin (örneğin `indesign_add_text_frame` aracının döndürdüğü `frameId`) tüm paragraflarına uygular. `clear_overrides=true` verilmedikçe yerel biçim değişikliklerini korur; hiçbir zaman stil oluşturmaz. Yalnızca simülasyonla test edildi. |
 | `indesign_run_trusted_script` | Güvenilen klasördeki, kullanıcı onaylı göreli `.jsx` dosyasını çalıştırır. |
 | `indesign_uxp_status` | UXP API'si ve panel bağlantı durumunu, bağlıysa etkin belge bilgisini verir. |
 | `indesign_uxp_inspect_document` | Belge, sayfa ve metin çerçevesi metaverisini; taşma ve kilit durumlarını ve bağlantı sağlığını okur. |
@@ -123,8 +127,9 @@ Güvendiğin bir çıktı klasörü seç ve oluşan belgeyi InDesign'da incele.
 - Bir düzen isteği en fazla 20 sayfa, toplam 120 öğe, sayfa başına 30 öğe, 5.000 metin karakteri ve 12 yerel görsel içerebilir.
 - Metin denetimleri punto boyutu, renk ve hizalamadır. Tablolar, ana sayfalar, gelişmiş tipografi, yazı tipi seçimi ve baskı öncesi kontrol yoktur.
 - Görseller bilgisayarda önceden bulunmalıdır. Sunucu görsel indirmez veya üretmez.
-- PDF, InDesign'ın o anki dışa aktarma ayarlarıyla oluşturulur.
-- Düzenleme araçları etkin belgeyi değiştirir. Var olan bir PDF'nin üzerine yazmak açık bir seçenek gerektirir; araç çağrısından önce yolları inceleyin.
+- PDF, InDesign'ın o anki dışa aktarma ayarlarıyla oluşturulur. Sayfa görseli aktarımı yalnızca çözünürlüğü, sayfa aralığını, yayılmalar yerine tek sayfa çıktısını ve JPEG kalitesini ayarlar; diğer PNG/JPEG ayarları (renk alanı, kenar yumuşatma, taşma payı, saydamlık) InDesign'ın o anki tercihlerinden gelir.
+- Sayfa görselleri, InDesign'da görünen sayfa numarasına göre değil, belgedeki sırasına göre numaralandırılır. SVG yerleştirmek için InDesign 2020 veya daha yenisi gerekir; PDF ve AI dosyalarının ilk sayfası veya çalışma yüzeyi InDesign'ın o anki yerleştirme ayarlarıyla yerleştirilir.
+- Düzenleme araçları etkin belgeyi değiştirir. Var olan bir PDF'nin veya sayfa görsellerinin üzerine yazmak açık bir seçenek gerektirir; araç çağrısından önce yolları inceleyin.
 - UXP araçları 1.000–120.000 aralığında `timeout_ms` kabul eder (varsayılan 30.000). Zaman aşımına uğrayan bir yazma yine de tamamlanmış olabilir; yeniden denemeden önce belgeyi inceleyin. Çerçeve oluşturmayı tekrarlamak yinelenen çerçeve yaratabilir.
 
 ## Gizlilik ve veri akışı

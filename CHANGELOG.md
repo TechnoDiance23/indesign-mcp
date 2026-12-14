@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [0.4.0] - 2026-12-13
 
-First release after 0.2.0. Version 0.3.0 was prepared on 2026-12-04 but never tagged or published, and the planned 0.3.1 bug-fix release was folded into this one; their changes are listed here. This is a minor release because it adds the UXP document tools alongside the fixes.
+First release after 0.2.0. Version 0.3.0 was prepared on 2026-12-04 but never tagged or published, and the planned 0.3.1 bug-fix release was folded into this one; their changes are listed here. This is a minor release because it adds the UXP document tools and three COM tools alongside the fixes.
 
 ### Changed
 
@@ -14,6 +14,7 @@ First release after 0.2.0. Version 0.3.0 was prepared on 2026-12-04 but never ta
 
 ### Added
 
+- COM tools `indesign_place_image` (place a local PNG, JPEG, TIFF, PSD, AI, EPS, PDF, or SVG file in a new frame with proportional, fill, or no fitting), `indesign_export_page_images` (export all pages or a 1-based range to numbered PNG or JPEG files at 72–600 ppi; refuses to overwrite without `overwrite=true` and restores InDesign's export preferences), and `indesign_apply_paragraph_style` (apply an existing paragraph style, optionally given as `Group/Style`, to all paragraphs of a text frame found by id; never creates styles). They are covered by the COM simulation and unit tests only and have not been run in real InDesign.
 - Opt-in UXP MCP tools for bridge status, document/page/text-frame inspection and link health, capped frame text reads, whole-frame text replacement, text-frame creation, and paragraph-style listing and application. They use fixed allowlisted actions and require the loaded UXP panel; they do not use COM or launch InDesign.
 - An optional per-call UXP wait timeout (`timeout_ms`); write timeouts warn that the panel may still have completed the action.
 - `INDESIGN_BRIDGE_TIMEOUT_MS` (default 10 minutes) for COM calls.
@@ -43,8 +44,8 @@ First release after 0.2.0. Version 0.3.0 was prepared on 2026-12-04 but never ta
 
 ### Türkçe özet
 
-- 0.2.0'dan sonraki ilk sürüm. 2026-12-04'te hazırlanan 0.3.0 hiç etiketlenmedi ve yayımlanmadı; planlanan 0.3.1 düzeltme sürümü de bu sürüme katıldı. Yeni UXP belge araçları eklendiği için küçük (minor) sürüm olarak yayımlanır.
-- Eklendi: İsteğe bağlı UXP belge araçları, UXP çağrıları için `timeout_ms`, COM çağrıları için `INDESIGN_BRIDGE_TIMEOUT_MS`, İngilizce `install.cmd`, npm ve MCP Registry paket bilgileri ile otomatik MCPB doğrulama ve sürüm paketi oluşturma, tam UXP yolunu ve COM köprüsünü simüle eden otomatik testler, Node 22, 24 ve 26 ile Windows CI işleri, Dependabot, Davranış Kuralları ve `docs/brand/` altındaki marka dosyaları (MIT lisansı kapsamında değildir).
+- 0.2.0'dan sonraki ilk sürüm. 2026-12-04'te hazırlanan 0.3.0 hiç etiketlenmedi ve yayımlanmadı; planlanan 0.3.1 düzeltme sürümü de bu sürüme katıldı. Yeni UXP belge araçları ve üç COM aracı eklendiği için küçük (minor) sürüm olarak yayımlanır.
+- Eklendi: Yerel görseli sayfaya yerleştiren `indesign_place_image`, sayfaları numaralı PNG veya JPEG dosyalarına aktaran `indesign_export_page_images` (üzerine yazmak için `overwrite=true` gerekir, dışa aktarma tercihleri geri yüklenir) ve mevcut bir paragraf stilini kimliğiyle belirtilen metin çerçevesine uygulayan `indesign_apply_paragraph_style` COM araçları (yalnızca simülasyon ve birim testleriyle doğrulandı, gerçek InDesign'da çalıştırılmadı); isteğe bağlı UXP belge araçları, UXP çağrıları için `timeout_ms`, COM çağrıları için `INDESIGN_BRIDGE_TIMEOUT_MS`, İngilizce `install.cmd`, npm ve MCP Registry paket bilgileri ile otomatik MCPB doğrulama ve sürüm paketi oluşturma, tam UXP yolunu ve COM köprüsünü simüle eden otomatik testler, Node 22, 24 ve 26 ile Windows CI işleri, Dependabot, Davranış Kuralları ve `docs/brand/` altındaki marka dosyaları (MIT lisansı kapsamında değildir).
 - Düzeltildi: COM verisi artık komut satırı yerine standart giriş üzerinden gönderilir; `panel.js` sözdizimi hatası giderildi; dönmeyen COM çağrıları artık sonraki çağrıları sonsuza dek engellemez; istemcinin iptal ettiği istekler sonradan çalışmaz; panel dosyası okuma hatası sunucuyu kapatmaz; okunamayan bir alt klasör diğer güvenilen betikleri gizlemez; hata mesajlarındaki Türkçe etiketler İngilizceye çevrildi.
 - Değişti: Desteklenen en düşük Node.js sürümü 22 oldu; isteğe bağlı panel API'si, EOF ve sonlandırma sinyalleri dahil, stdio bağlantısıyla birlikte kapanır; UXP paneli ve sunucu mesajları İngilizce oldu; istemci kurulum kılavuzu güncel resmî belgelere göre yeniden yazıldı; GitHub Actions adımları tam commit SHA'larına, CI'daki MCPB aracı tek bir sürüme sabitlendi; sürüm iş akışı testi ve paketlemeyi salt okunur bir işte yapar, yazma yetkili ayrı iş yalnızca paketi `.sha256` sağlama dosyasıyla yayımlar.
 

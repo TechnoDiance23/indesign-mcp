@@ -41,6 +41,7 @@ The inspection result supplies document, page, and frame IDs for later calls. ID
 - `set_text_frame` replaces all frame contents and does not preserve the previous text. It does not offer partial replacement, formatting, or frame deletion. `create_text_frame` does not provide styling or automatic threading controls.
 - Paragraph-style application changes the paragraph style of a whole frame or one paragraph and preserves local formatting overrides (the UXP API's `clearingOverrides` argument is false). See [Adobe's Paragraph API](https://developer.adobe.com/indesign/uxp/dom/api/p/paragraph/). Character styles and direct character formatting are not exposed by these tools.
 - Existing COM tools such as `indesign_status`, `indesign_add_text_frame`, save, and PDF export remain available under their existing behavior. UXP tools do not route through those COM tools.
+- `indesign_apply_paragraph_style` is a separate COM tool: it needs no panel, works on the active document, and takes a style name or `Group/Style` path instead of a style ID. `indesign_uxp_apply_paragraph_style` remains the UXP way to apply a style by ID.
 
 The fixed document-action queue is separate from the trusted-folder JSX runner. The JSX runner continues to require an explicitly configured trusted directory and per-script confirmation; JSX has InDesign's full local permissions. The fixed UXP actions never evaluate request-supplied code.
 
@@ -87,6 +88,7 @@ Yedi aracın tümü yukarıda açıklanan isteğe bağlı `timeout_ms` alanını
 - `set_text_frame` çerçevenin tüm içeriğini değiştirir ve önceki metni korumaz. Kısmi değiştirme, biçimlendirme veya çerçeve silme sunmaz. `create_text_frame` biçimlendirme veya otomatik bağlama kontrolleri sunmaz.
 - Paragraf stili uygulama tüm çerçevenin veya tek bir paragrafın stilini değiştirir ve yerel biçimlendirme override'larını korur (UXP API'sindeki `clearingOverrides` değeri false olur). [Adobe Paragraph API](https://developer.adobe.com/indesign/uxp/dom/api/p/paragraph/) sayfasına bak. Bu araçlar karakter stili veya doğrudan karakter biçimlendirmesi sunmaz.
 - `indesign_status`, `indesign_add_text_frame`, kaydetme ve PDF dışa aktarma gibi mevcut COM araçları önceki davranışlarıyla kullanılabilir. UXP araçları bu COM araçlarına yönlendirilmez.
+- `indesign_apply_paragraph_style` ayrı bir COM aracıdır: panel gerektirmez, etkin belgede çalışır ve stil kimliği yerine stil adı veya `Grup/Stil` yolu alır. Stili kimliğiyle uygulamanın UXP yolu `indesign_uxp_apply_paragraph_style` olarak kalır.
 
 Sabit belge işlem kuyruğu, güvenilen klasördeki JSX çalıştırıcısından ayrıdır. JSX çalıştırıcısı açıkça yapılandırılmış güvenilen bir klasör ve her betik için ayrı onay gerektirir; JSX, InDesign'ın tüm yerel izinlerine sahiptir. Sabit UXP işlemleri istekten gelen kodu değerlendirmez.
 
