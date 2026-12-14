@@ -447,7 +447,7 @@ function bindPanelShell() {
   webview.addEventListener("loadstart", () => {
     webview.classList.remove("is-ready");
     fallback.classList.add("is-visible");
-    setFallbackText(fallback, "Yerel panel hizmeti bağlanıyor", "127.0.0.1 üzerindeki MCP panel API’sine bağlanılıyor.");
+    setFallbackText(fallback, "Connecting to the local panel service", "Connecting to the MCP panel API on 127.0.0.1.");
   });
   webview.addEventListener("loadstop", () => {
     webview.classList.add("is-ready");
@@ -456,7 +456,7 @@ function bindPanelShell() {
   webview.addEventListener("loaderror", () => {
     webview.classList.remove("is-ready");
     fallback.classList.add("is-visible");
-    setFallbackText(fallback, "Yerel panel servisi kapalı", "MCP sunucusunu başlatıp yerel panel API’sini etkinleştirin. Bu panel yalnız 127.0.0.1 adresine bağlanır.");
+    setFallbackText(fallback, "The local panel service is not running", "Start the MCP server with INDESIGN_PANEL_HTTP_ENABLED=true. This panel connects only to 127.0.0.1.");
   });
   if (!boundMessages.has(webview)) {
     boundMessages.add(webview);

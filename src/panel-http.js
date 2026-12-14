@@ -1,7 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listTrustedJsxScripts, resolveTrustedJsxPath } from "./trusted-script-path.js";
@@ -45,45 +44,71 @@ function setCorsHeaders(request, response, expectedOrigin) {
 function sendJson(request, response, statusCode, body, expectedOrigin) {
   setBaseHeaders(response);
   setCorsHeaders(request, response, expectedOrigin);
-  response.writeHead(statusCode, { "Content-Type": "application/json; charset=utf-8" });
+  const headers = { "Content-Type": "application/json; charset=utf-8" };
+  // An oversized body may still be arriving; do not reuse this connection.
+  if (statusCode === 413) headers.Connection = "close";
+  response.writeHead(statusCode, headers);
   response.end(JSON.stringify(body));
 }
 
-async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > maxBytes) {
-      const error = new Error("Request body is too large.");
-      error.statusCode = 413;
-      throw error;
-    }
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    const error = new Error("Request body must be valid JSON.");
-    error.statusCode = 400;
-    throw error;
-  }
+function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
+  // Read with events instead of `for await`: leaving a `for await` loop early
+  // destroys the request socket, so an oversized body could reset the
+  // connection before the 413 response was written (seen on Node 24). Here
+  // the rest of an oversized body is drained and discarded instead.
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    const fail = (statusCode, message) => {
+      const error = new Error(message);
+      error.statusCode = statusCode;
+      reject(error);
+    };
+    request.on("data", chunk => {
+      if (tooLarge) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        fail(413, "Request body is too large.");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      if (tooLarge) return;
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        fail(400, "Request body must be valid JSON.");
+      }
+    });
+    request.on("error", error => {
+      if (!tooLarge) reject(error);
+    });
+  });
 }
 
-async function sendStaticFile(request, response, fileInfo, expectedOrigin) {
-  const filePath = path.join(PANEL_WEB_ROOT, fileInfo.file);
-  if (!existsSync(filePath) || !(await stat(filePath)).isFile()) {
+async function sendStaticFile(request, response, fileInfo, expectedOrigin, webRoot) {
+  // The panel assets are small, so read them whole: a streaming read error
+  // after the response started would otherwise be an unhandled stream error
+  // that terminates the whole MCP server process.
+  let content;
+  try {
+    content = await readFile(path.join(webRoot, fileInfo.file));
+  } catch {
     sendJson(request, response, 503, { error: "Panel assets are unavailable." }, expectedOrigin);
     return;
   }
   setBaseHeaders(response);
   setCorsHeaders(request, response, expectedOrigin);
-  const headers = { "Content-Type": fileInfo.contentType };
+  const headers = { "Content-Type": fileInfo.contentType, "Content-Length": content.length };
   if (fileInfo.file === "ui.html") {
     headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'";
   }
   response.writeHead(200, headers);
-  createReadStream(filePath).pipe(response);
+  response.end(content);
 }
 
 /** Create the loopback server. Pairing issues an in-memory token for protected API routes. */
@@ -94,13 +119,28 @@ export function createPanelHttpServer({
   uxpBridgeQueue,
   expectedHost = () => `127.0.0.1:${PANEL_HTTP_PORT}`,
   expectedOrigin = PANEL_HTTP_ORIGIN,
+  webRoot = PANEL_WEB_ROOT,
 }) {
   if (typeof getStatus !== "function" || typeof runScript !== "function") {
     throw new TypeError("Panel status and script handlers are required.");
   }
   const token = randomBytes(32).toString("base64url");
 
-  return createServer(async (request, response) => {
+  const server = createServer((request, response) => {
+    handleRequest(request, response).catch(error => {
+      // Never let an unexpected handler failure become an unhandled rejection,
+      // which would terminate the stdio MCP server as well.
+      process.stderr.write(`[panel] Request failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      if (!response.headersSent) {
+        sendJson(request, response, 500, { error: "Internal panel API error." }, typeof expectedOrigin === "function" ? expectedOrigin() : expectedOrigin);
+      } else {
+        response.destroy();
+      }
+    });
+  });
+  return server;
+
+  async function handleRequest(request, response) {
     const origin = request.headers.origin;
     const allowedOrigin = typeof expectedOrigin === "function" ? expectedOrigin() : expectedOrigin;
     setBaseHeaders(response);
@@ -149,7 +189,7 @@ export function createPanelHttpServer({
 
     const staticFile = STATIC_FILES.get(requestUrl.pathname);
     if (request.method === "GET" && staticFile) {
-      await sendStaticFile(request, response, staticFile, allowedOrigin);
+      await sendStaticFile(request, response, staticFile, allowedOrigin, webRoot);
       return;
     }
 
@@ -324,7 +364,7 @@ export function createPanelHttpServer({
     }
 
     sendJson(request, response, 404, { error: "Not found." }, allowedOrigin);
-  });
+  }
 }
 
 export async function startPanelHttpServer({

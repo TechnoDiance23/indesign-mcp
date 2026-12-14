@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, request as httpRequest } from "node:http";
 import { afterEach, test } from "node:test";
 import { createPanelHttpServer, PANEL_HTTP_HOST, PANEL_HTTP_PORT, startOptionalPanelHttpServer, startPanelHttpServer } from "../src/panel-http.js";
+import { createUxpBridgeQueue } from "../src/uxp-bridge.js";
 
 const fixtureDirectory = fileURLToPath(new URL("./fixtures/trusted-jsx/", import.meta.url));
 const activeServers = new Set();
@@ -12,11 +16,18 @@ afterEach(async () => {
   activeServers.clear();
 });
 
-async function openPanel() {
+// File permissions cannot make a file unreadable for root, and Windows ignores POSIX modes.
+const cannotRevokeRead = process.platform === "win32" || process.getuid?.() === 0
+  ? "file permissions cannot revoke read access for this account"
+  : false;
+
+async function openPanel({ webRoot, uxpBridgeQueue } = {}) {
   let host = "";
   let origin = "";
   const calls = [];
   const server = createPanelHttpServer({
+    ...(webRoot ? { webRoot } : {}),
+    uxpBridgeQueue,
     trustedScriptDirectory: fixtureDirectory,
     expectedHost: () => host,
     expectedOrigin: () => origin,
@@ -34,7 +45,7 @@ async function openPanel() {
   const address = server.address();
   host = `127.0.0.1:${address.port}`;
   origin = `http://${host}`;
-  return { base: origin, host, origin, calls };
+  return { base: origin, host, origin, calls, server };
 }
 
 function jsonOptions(origin, body, headers = {}) {
@@ -70,7 +81,7 @@ test("panel page is served for the UXP webview with a restrictive CSP", async ()
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-security-policy"), /default-src 'self'/);
   assert.equal(response.headers.get("x-frame-options"), null);
-  assert.match(await response.text(), /Güvenilen JSX/u);
+  assert.match(await response.text(), /Trusted JSX/);
 });
 
 test("pairing requires POST, exact Origin, exact Host, and JSON", async () => {
@@ -198,4 +209,68 @@ test("optional panel port conflicts are logged and return control to stdio start
   assert.equal(errors.length, 1);
   assert.equal(errors[0].code, "EADDRINUSE");
   assert.equal(blocker.listening, true);
+});
+
+test("an unreadable panel asset returns 503 instead of crashing the server", { skip: cannotRevokeRead }, async t => {
+  const webRoot = await mkdtemp(path.join(os.tmpdir(), "indesign-mcp-web-"));
+  t.after(() => rm(webRoot, { recursive: true, force: true }));
+  const uiFile = path.join(webRoot, "ui.html");
+  await writeFile(uiFile, "<!doctype html><title>test</title>");
+  await writeFile(path.join(webRoot, "panel.css"), "body{}");
+  await chmod(uiFile, 0o000);
+
+  const { base } = await openPanel({ webRoot });
+  const unreadable = await fetch(`${base}/ui`);
+  assert.equal(unreadable.status, 503);
+  // The same server keeps serving other requests.
+  const css = await fetch(`${base}/panel.css`);
+  assert.equal(css.status, 200);
+  assert.equal(await css.text(), "body{}");
+});
+
+test("UXP bridge routes validate command state and result shape", async () => {
+  const queue = createUxpBridgeQueue();
+  const { base, origin } = await openPanel({ uxpBridgeQueue: queue });
+  const token = await pair(base, origin);
+  const auth = { Authorization: `Bearer ${token}` };
+  // Always drain response bodies so keep-alive connections are released.
+  const postResult = async (id, body, extra = {}) => {
+    const response = await fetch(`${base}/api/uxp/bridge/commands/${id}/result`, {
+      method: "POST",
+      headers: { ...auth, Origin: origin, "Content-Type": "application/json", ...extra },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const text = await response.text();
+    return { status: response.status, json: () => JSON.parse(text) };
+  };
+
+  const unauthenticated = await fetch(`${base}/api/uxp/bridge/commands/next`);
+  assert.equal(unauthenticated.status, 401);
+  await unauthenticated.text();
+  const empty = await fetch(`${base}/api/uxp/bridge/commands/next`, { headers: auth });
+  assert.equal(empty.status, 204);
+  await empty.text();
+
+  const unknownId = "00000000-0000-4000-8000-000000000000";
+  assert.equal((await postResult(unknownId, { ok: true, result: 1 })).status, 404);
+
+  const pending = queue.enqueueAndWait("status", {}, { timeoutMs: 5000 });
+  assert.equal(queue.getStatus().queuedCount, 1);
+  const delivered = await fetch(`${base}/api/uxp/bridge/commands/next`, { headers: auth });
+  assert.equal(delivered.status, 200);
+  const queuedId = (await delivered.json()).id;
+
+  assert.equal((await postResult(queuedId, { ok: true })).status, 400, "result field is required");
+  assert.equal((await postResult(queuedId, { ok: false, error: "" })).status, 400, "error must be non-empty");
+  assert.equal((await postResult(queuedId, { ok: true, result: 1, extra: 1 })).status, 400);
+  assert.equal((await postResult(queuedId, "x".repeat(600 * 1024))).status, 413);
+  assert.equal((await postResult(queuedId, { ok: true, result: 1 }, { Origin: "https://example.invalid" })).status, 403);
+
+  assert.equal((await postResult(queuedId, { ok: true, result: { documentCount: 0 } })).status, 200);
+  assert.deepEqual(await pending, { documentCount: 0 });
+  const duplicate = await postResult(queuedId, { ok: true, result: 2 });
+  assert.equal(duplicate.status, 200);
+  assert.deepEqual(duplicate.json(), { accepted: true, ignored: true });
+
+  assert.equal((await postResult("11111111-1111-4111-8111-111111111111", { ok: true, result: 1 })).status, 404);
 });

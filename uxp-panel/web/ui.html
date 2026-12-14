@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -11,54 +11,54 @@
     <main class="panel">
       <header class="panel-header">
         <div>
-          <p class="eyebrow">YEREL MCP ARACI</p>
-          <h1>Etkin belge</h1>
+          <p class="eyebrow">LOCAL MCP TOOL</p>
+          <h1>Active document</h1>
         </div>
-        <button id="refreshButton" class="quiet-button" type="button" aria-label="Durumu yenile">Yenile</button>
+        <button id="refreshButton" class="quiet-button" type="button" aria-label="Refresh status">Refresh</button>
       </header>
 
       <section class="status-strip" aria-live="polite">
         <span id="statusDot" class="dot" aria-hidden="true"></span>
-        <span id="connectionStatus">MCP bağlantısı bekleniyor</span>
+        <span id="connectionStatus">Waiting for the MCP connection</span>
       </section>
 
       <section class="section-block" aria-labelledby="documentHeading">
         <div class="section-heading">
-          <h2 id="documentHeading">Etkin belge</h2>
+          <h2 id="documentHeading">Active document</h2>
           <span id="documentCount" class="meta-label">—</span>
         </div>
         <div id="documentCard" class="document-card">
-          <p class="empty-copy">Bağlandıktan sonra açık belge bilgisi görünür.</p>
+          <p class="empty-copy">Open-document details appear after the panel connects.</p>
         </div>
       </section>
 
       <section class="section-block bridge-block" aria-labelledby="bridgeHeading">
         <div class="section-heading">
-          <h2 id="bridgeHeading">Yerel UXP köprüsü</h2>
+          <h2 id="bridgeHeading">Local UXP bridge</h2>
         </div>
-        <p id="bridgeInfo" class="empty-copy" aria-live="polite">Panel açıkken MCP kuyruğundan belgeyi inceleme, metin çerçevesi okuma/değiştirme, çerçeve oluşturma ve paragraf stili listeleme/uygulama işlemleri kullanılabilir.</p>
+        <p id="bridgeInfo" class="empty-copy" aria-live="polite">While this panel is open, the MCP queue can inspect documents, read and replace text-frame contents, create text frames, and list or apply paragraph styles.</p>
         <p id="commandStatus" class="run-status" role="status" aria-live="polite"></p>
       </section>
 
       <section class="section-block script-block" aria-labelledby="scriptsHeading">
         <div class="section-heading">
-          <h2 id="scriptsHeading">Güvenilen JSX</h2>
+          <h2 id="scriptsHeading">Trusted JSX</h2>
           <span id="scriptCount" class="meta-label">—</span>
         </div>
-        <label for="scriptSelect">Çalıştırılacak dosya</label>
+        <label for="scriptSelect">Script to run</label>
         <select id="scriptSelect" disabled>
-          <option value="">Önce MCP’ye bağlanın</option>
+          <option value="">Connect to the MCP server first</option>
         </select>
-        <div id="scriptsMessage" class="empty-copy" aria-live="polite">Yalnız izin verilen klasördeki .jsx dosyaları listelenir.</div>
+        <div id="scriptsMessage" class="empty-copy" aria-live="polite">Only .jsx files in the approved folder are listed.</div>
         <label class="approval-row" for="approvalCheck">
           <input id="approvalCheck" type="checkbox" disabled />
-          <span>Seçili betiği inceledim ve şimdi çalıştırılmasını onaylıyorum.</span>
+          <span>I have reviewed the selected script and approve running it now.</span>
         </label>
-        <button id="runButton" class="primary-button" type="button" disabled>Seçili betiği çalıştır</button>
+        <button id="runButton" class="primary-button" type="button" disabled>Run selected script</button>
         <div id="runStatus" class="run-status" role="status" aria-live="polite"></div>
-        <p class="warning-copy">JSX tam InDesign kodu çalıştırır; belge, dosya ve tercihlerde değişiklik yapabilir veya diyalog açabilir. Yalnız incelediğiniz dosyaları çalıştırın.</p>
+        <p class="warning-copy">JSX runs full InDesign code. It can change documents, files, and preferences, or open dialogs. Run only files you have reviewed.</p>
       </section>
-      <footer class="panel-footer">127.0.0.1 · Harici servis kullanılmaz</footer>
+      <footer class="panel-footer">127.0.0.1 · No external services</footer>
     </main>
   </body>
 </html>

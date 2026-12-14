@@ -39,6 +39,6 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Kurulum tamamlandi. README.md dosyasindaki istemci kurulum adimlarini izleyin.
+echo Kurulum tamamlandi. docs\client-setup.tr.md dosyasindaki istemci kurulum adimlarini izleyin.
 pause
 exit /b 0
